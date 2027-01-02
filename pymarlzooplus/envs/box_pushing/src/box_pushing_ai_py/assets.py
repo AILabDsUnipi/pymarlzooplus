@@ -3,12 +3,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Sequence, Tuple, Union
+from typing import Sequence, Tuple
 
 import numpy as np
-
-if TYPE_CHECKING:
-    from numpy import ndarray
 
 
 ACTIONS = ["Move_Forward", "Turn_L", "Turn_R", "Stay"]
@@ -72,59 +69,39 @@ class Agent(object):
 
         self.xlen, self.ylen = grid_dim
 
-    def step(
-        self, action: Union[int, Sequence[int], ndarray], boxes: Sequence[Tuple[int, int]]
-    ) -> float:
-        """Apply a movement/turn/no-op action and return collision penalties.
-
-        Small boxes can be pushed forward in the supported direction; cooperative large-box
-        movement is handled by the environment before individual movement.
+    def step(self, action: int, boxes: Sequence[Box]) -> float:
+        """Apply one individual action after the environment checks for a joint push.
 
         Args:
-            action (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
-            boxes (Sequence[Tuple[int, int]]): Current box coordinates used by movement and
-                occupancy checks.
+            action: Move forward, turn left, turn right or stay (indices 0 through 3).
+            boxes: Live boxes. A northward move can advance a small box one cell.
 
         Returns:
-            float: Apply a movement/turn/no-op action and return collision penalties.
+            A single -5 penalty if the destination is blocked, otherwise zero.
+            The environment accounts for the team step cost separately.
+
+        Raises:
+            AssertionError: The action exceeds the last action index.
         """
 
         assert action < 4, "The action received is out of range"
 
-        reward = 0.0
-
         self.cur_action = action
 
         if action == 0:
-            move = DIRECTION[self.ori]
-            self.xcoord += move[0]
-            self.ycoord += move[1]
-
-            # check if touch the wall
-            if (
-                self.xcoord > self.xlen - 0.5
-                or self.xcoord < 0.5
-                or self.ycoord > self.ylen - 0.5
-                or self.ycoord < 0.5
-            ):
-                self.xcoord -= move[0]
-                self.ycoord -= move[1]
-                reward += -5.0
-            # check if push small box
+            dx, dy = DIRECTION[self.ori]
+            x, y = self.xcoord + dx, self.ycoord + dy
+            # A teammate may have pushed a box onto this agent. Checking the
+            # starting cell after a rollback would charge a second collision.
+            if not (0.5 <= x <= self.xlen - 0.5 and 0.5 <= y <= self.ylen - 0.5):
+                return -5.0
             for box in boxes:
-                if (
-                    box.xcoord == self.xcoord
-                    or box.xcoord == self.xcoord - 0.5
-                    or box.xcoord == self.xcoord + 0.5
-                ) and box.ycoord == self.ycoord:
-                    if self.ori == 0 and box.idx != 2:
-                        box.xcoord += move[0]
-                        box.ycoord += move[1]
-                    else:
-                        self.xcoord -= move[0]
-                        self.ycoord -= move[1]
-                        reward += -5.0
+                if box.occupies(x, y):
+                    if self.ori != 0 or box.idx == 2:
+                        return -5.0
+                    box.ycoord += dy
+                    break
+            self.xcoord, self.ycoord = x, y
         elif action == 1:
             if self.ori == 0:
                 self.ori = 3
@@ -137,7 +114,7 @@ class Agent(object):
             else:
                 self.ori += 1
 
-        return reward
+        return 0.0
 
 
 class Box(object):
@@ -181,3 +158,15 @@ class Box(object):
         self.ycoord = init_y
         self.h = size_h
         self.w = size_w
+
+    def occupies(self, x: float, y: float) -> bool:
+        """Check a cell center against this box's footprint.
+
+        Args:
+            x: Horizontal coordinate of the cell center.
+            y: Vertical coordinate of the cell center.
+
+        Returns:
+            True for the small box's single cell or either half of the large box.
+        """
+        return bool(abs(x - self.xcoord) < self.w / 2 and abs(y - self.ycoord) < self.h / 2)

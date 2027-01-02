@@ -620,8 +620,14 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
         settings["reward_scalarisation"] = "team_score"
     if env == "capturetarget" and settings.get("avoid_initial_capture") is False:
         del settings["avoid_initial_capture"]
-    if env == "boxpushing" and settings.get("observe_initial_cell") is False:
-        del settings["observe_initial_cell"]
+    if env == "boxpushing":
+        # A blocked action used to move an agent backward and charge extra
+        # penalties. Replay from those runs contains different transitions.
+        settings["collision_rule"] = "one_penalty_per_agent"
+        if settings.get("observe_initial_cell") is False:
+            del settings["observe_initial_cell"]
+        if settings.get("random_init") is False or settings.get("avoid_initial_overlap") is False:
+            settings.pop("avoid_initial_overlap", None)
     if settings.get("trainable_cnn"):
         # A policy CNN receives pixels and never consumes the frozen encoder.
         settings.pop("image_encoder", None)

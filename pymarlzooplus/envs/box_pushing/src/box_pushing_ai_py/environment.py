@@ -43,6 +43,8 @@ class BoxPushing(gym.Env):
             state. Defaults to ``True``.
         observe_initial_cell: Show the cell ahead at reset. The default supplies
             the original empty indicator to both agents.
+        avoid_initial_overlap: Redraw random starts until the two agents
+            occupy distinct cells free of boxes. Fixed layouts stay unchanged.
         args (Any): Additional positional arguments forwarded to the wrapped implementation.
             Accepted for interface compatibility; this implementation does not read it
             directly.
@@ -68,6 +70,7 @@ class BoxPushing(gym.Env):
         random_init: bool = True,
         *args: Any,
         observe_initial_cell: bool = False,
+        avoid_initial_overlap: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the configured object state and dimensions.
@@ -85,6 +88,8 @@ class BoxPushing(gym.Env):
                 state. Defaults to ``True``.
             observe_initial_cell: Use the normal cell sensor before the first
                 action. False keeps the original empty indicator at reset.
+            avoid_initial_overlap: Redraw overlapping random layouts using the
+                same seeded stream. False accepts the first layout.
             args (Any): Additional positional arguments forwarded to the wrapped implementation.
                 Accepted for interface compatibility; this implementation does not read it
                 directly.
@@ -96,14 +101,18 @@ class BoxPushing(gym.Env):
             None: Initializes the instance in place.
 
         Raises:
-            ValueError: The initial observation setting is not a boolean.
+            ValueError: A reset option is not a boolean.
+            RuntimeError: No clear random layout was drawn in 64 attempts.
         """
 
         # Establish resource ownership before task validation or allocation can fail.
         self.viewer: Optional[rendering.Viewer] = None
         if type(observe_initial_cell) is not bool:
             raise ValueError("env_args.observe_initial_cell must be a boolean")
+        if type(avoid_initial_overlap) is not bool:
+            raise ValueError("env_args.avoid_initial_overlap must be a boolean")
         self.observe_initial_cell: bool = observe_initial_cell
+        self.avoid_initial_overlap: bool = avoid_initial_overlap
         self.n_agent = n_agent
 
         # "move forward, turn left, turn right, stay"
@@ -119,8 +128,8 @@ class BoxPushing(gym.Env):
         self._seed: int = 1  # Default seed, retained until the caller explicitly changes it.
         self.np_random, self._seed = seeding.np_random(self._seed)
 
-        self.create_agents()
         self.create_boxes()
+        self.create_agents()
 
         self.terminate_step = terminate_step
         self.pushing_big_box = False
@@ -194,13 +203,31 @@ class BoxPushing(gym.Env):
         and orientations, so construction and seeded resets follow the same bounds.
 
         Returns:
-            None: Replaces both agents. Random starts consume the environment generator while
-                fixed starts consume no random draws and retain their existing coordinates.
+            None. Replaces both agents. Fixed starts consume no random draws.
+            The opt-in skips full random layouts that overlap a box or teammate.
+
+        Raises:
+            RuntimeError: All 64 candidate layouts contain an overlap.
         """
         if self.random_init:
-            init_ori = self.np_random.integers(4, size=2)
-            init_xs = self.np_random.integers(self.xlen, size=2) + 0.5
-            init_ys = self.np_random.integers(3, size=2) + 0.5
+            for _ in range(64):
+                # Draw both poses in the original order so each rejected layout
+                # advances the stream exactly like one ordinary random reset.
+                init_ori = self.np_random.integers(4, size=2)
+                init_xs = self.np_random.integers(self.xlen, size=2) + 0.5
+                init_ys = self.np_random.integers(3, size=2) + 0.5
+                if not self.avoid_initial_overlap:
+                    break
+                if init_xs[0] == init_xs[1] and init_ys[0] == init_ys[1]:
+                    continue
+                if not any(
+                    box.occupies(x, y)
+                    for x, y in zip(init_xs, init_ys)
+                    for box in self.boxes
+                ):
+                    break
+            else:
+                raise RuntimeError("BoxPushing drew 64 layouts with overlapping agents or boxes")
             A0 = Agent(0, init_xs[0], init_ys[0], init_ori[0], (self.xlen, self.ylen))
             A1 = Agent(1, init_xs[1], init_ys[1], init_ori[1], (self.xlen, self.ylen))
         else:
@@ -261,6 +288,7 @@ class BoxPushing(gym.Env):
         Raises:
             AssertionError: options is not None.
             gym.error.Error: The supplied seed is not a nonnegative Python integer.
+            RuntimeError: All 64 random layouts overlap when avoidance is enabled.
         """
 
         assert options is None
@@ -268,8 +296,9 @@ class BoxPushing(gym.Env):
         if seed is not None:
             self.seed(seed)
 
-        self.create_agents()
+        # A delivery may have moved a box away from its starting cell.
         self.create_boxes()
+        self.create_agents()
         self.t = 0
         self.count_step = 0
         self.pushing_big_box = False
@@ -421,40 +450,23 @@ class BoxPushing(gym.Env):
             # assume empty front
             obs[2] = 1.0
 
-            # observe small box
-            for box in self.boxes[0:2]:
-                if (
-                    box.xcoord == agent.xcoord + DIRECTION[agent.ori][0]
-                    and box.ycoord == agent.ycoord + DIRECTION[agent.ori][1]
-                ):
-                    obs[0] = 1.0
-                    obs[2] = 0.0
-            # observe large box
-            if (
-                self.boxes[2].xcoord + 0.5 == agent.xcoord + DIRECTION[agent.ori][0]
-                or self.boxes[2].xcoord - 0.5 == agent.xcoord + DIRECTION[agent.ori][0]
-            ) and self.boxes[2].ycoord == agent.ycoord + DIRECTION[agent.ori][1]:
+            dx, dy = DIRECTION[agent.ori]
+            x, y = agent.xcoord + dx, agent.ycoord + dy
+            if any(box.occupies(x, y) for box in self.boxes[:2]):
+                obs[0] = 1.0
+                obs[2] = 0.0
+            if self.boxes[2].occupies(x, y):
                 obs[1] = 1.0
                 obs[2] = 0.0
 
             # observe wall
-            if (
-                agent.xcoord + DIRECTION[agent.ori][0] > self.xlen
-                or agent.xcoord + DIRECTION[agent.ori][0] < 0.0
-                or agent.ycoord + DIRECTION[agent.ori][1] > self.ylen
-                or agent.ycoord + DIRECTION[agent.ori][1] < 0.0
-            ):
+            if x > self.xlen or x < 0.0 or y > self.ylen or y < 0.0:
                 obs[3] = 1.0
                 obs[2] = 0.0
 
             # observe agent
-            if idx == 0:
-                teamate_idx = 1
-            else:
-                teamate_idx = 0
-            if (agent.xcoord + DIRECTION[agent.ori][0] == self.agents[teamate_idx].xcoord) and (
-                agent.ycoord + DIRECTION[agent.ori][1] == self.agents[teamate_idx].ycoord
-            ):
+            teammate = self.agents[1 - idx]
+            if x == teammate.xcoord and y == teammate.ycoord:
                 obs[4] = 1.0
                 obs[2] = 0.0
 

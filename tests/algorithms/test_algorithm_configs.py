@@ -768,10 +768,10 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         validate_algorithm_config(args)
 
     def test_box_initial_cell_requires_a_boolean(self) -> None:
-        """Check Box Pushing observation selection before simulator startup.
+        """Check independent Box Pushing reset options before simulator startup.
 
         Returns:
-            None. Both boolean modes are supported. Numeric substitutes,
+            None. All four combinations are supported. Numeric substitutes,
             nulls and strings fail validation before workers start.
         """
         path = ROOT / "pymarlzooplus/config/envs/boxpushing.yaml"
@@ -783,14 +783,19 @@ class TestAlgorithmConfigs(unittest.TestCase):
             batch_size_run=1,
         )
         args.env_args["key"] = "BoxPushing-6x6-2a-v0"
-        self.assertIs(args.env_args["observe_initial_cell"], False)
-        validate_algorithm_config(args)
-        args.env_args["observe_initial_cell"] = True
-        validate_algorithm_config(args)
-        for invalid in (0, 1, None, "False"):
-            args.env_args["observe_initial_cell"] = invalid
-            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "initial_cell"):
+        for field in ("observe_initial_cell", "avoid_initial_overlap"):
+            self.assertIs(args.env_args[field], False)
+            for value in (False, True):
+                args.env_args[field] = value
                 validate_algorithm_config(args)
+            for invalid in (0, 1, None, "False"):
+                args.env_args[field] = invalid
+                with self.subTest(field=field, value=invalid):
+                    with self.assertRaisesRegex(ValueError, field):
+                        validate_algorithm_config(args)
+            args.env_args[field] = False
+        args.env_args.update(observe_initial_cell=True, avoid_initial_overlap=True)
+        validate_algorithm_config(args)
 
     def test_updet_landmark_ids_are_specific_to_climbing_spread(self) -> None:
         """Validate landmark identities independently of both reward options.

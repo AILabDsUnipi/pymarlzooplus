@@ -511,11 +511,11 @@ class TestReplayCheckpoint(unittest.TestCase):
                     self.assertEqual(target.episodes_in_buffer, 0)
 
     def test_shared_team_score_replay_rejects_doubled_rewards(self) -> None:
-        """Keep multiplied team rewards out of replay for single-score tasks.
+        """Keep multiplied scores and repeated collision penalties out of replay.
 
         Returns:
-            None. Current replay restores the episode. Removing the score
-            marker recreates the old schema and fails before insertion.
+            None. Current replay restores the episode. Removing a score or
+            collision marker recreates an old schema and fails before insertion.
             Space Invaders still accepts its original schema.
         """
         replay = self._uniform_buffer()
@@ -543,13 +543,18 @@ class TestReplayCheckpoint(unittest.TestCase):
                 if key == "space_invaders_v2":
                     self.assertNotIn("reward_scalarisation", settings)
                     continue
-                self.assertEqual(settings.pop("reward_scalarisation"), "team_score")
-                contents["metadata"] = np.asarray(json.dumps(metadata))
-                np.savez(path, **contents)
-                target = self._uniform_buffer()
-                with self.assertRaisesRegex(ValueError, "Incompatible replay"):
-                    load_replay_buffer(self.directory, target, self.args)
-                self.assertEqual(target.episodes_in_buffer, 0)
+                markers = {"reward_scalarisation": "team_score"}
+                if env == "boxpushing":
+                    markers["collision_rule"] = "one_penalty_per_agent"
+                for field, value in markers.items():
+                    self.assertEqual(settings.pop(field), value)
+                    contents["metadata"] = np.asarray(json.dumps(metadata))
+                    np.savez(path, **contents)
+                    target = self._uniform_buffer()
+                    with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+                        load_replay_buffer(self.directory, target, self.args)
+                    self.assertEqual(target.episodes_in_buffer, 0)
+                    settings[field] = value
 
     def test_multi_speaker_listener_replay_uses_the_effective_pair_reduction(self) -> None:
         """Honor a scenario override and reject rewards from a different scale.
@@ -610,6 +615,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             ("mpe:SparsePredatorPrey-v0", "mpe_sparse_predator_prey_avoid_initial_capture"),
             ("CaptureTarget-6x6-1t-2a-v0", "avoid_initial_capture"),
             ("BoxPushing-6x6-2a-v0", "observe_initial_cell"),
+            ("BoxPushing-6x6-2a-v0", "avoid_initial_overlap"),
         ):
             with self.subTest(key=key, field=field):
                 self.args.env = "gymma" if key.startswith("mpe:") else key.partition("-")[0].lower()

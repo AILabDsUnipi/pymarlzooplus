@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from typing import List, Tuple
+from unittest import mock
 
 import numpy as np
 
@@ -200,6 +201,157 @@ class TestBoxPushingSeeding(unittest.TestCase):
             obs, _ = env.reset(seed=0)
             np.testing.assert_array_equal(obs, [[0, 0, 1, 0, 0]] * 2)
             self.assertEqual(env.count_step, 0)
+
+    def test_overlap_opt_in_uses_first_clear_seeded_layout(self) -> None:
+        """Compare filtered starts with consecutive unfiltered simulator resets.
+
+        Returns:
+            None. Both agents start on distinct free cells. The accepted layout,
+            orientations and next random draw match the unfiltered stream,
+            including after an unseeded reset and on wider boards.
+        """
+        for grid in ((4, 4), (6, 6), (8, 8), (10, 6)):
+            reference = self.make_environment(grid_dim=grid)
+            filtered = BoxPushing(2, grid, avoid_initial_overlap=True)
+            self.addCleanup(filtered.close)
+            small_a, small_b, large = reference.boxes
+            blocked = {
+                (small_a.xcoord, small_a.ycoord),
+                (small_b.xcoord, small_b.ycoord),
+                (large.xcoord - 0.5, large.ycoord),
+                (large.xcoord + 0.5, large.ycoord),
+            }
+            rejected = 0
+            for seed in (*range(64), None, None):
+                with self.subTest(grid=grid, seed=seed):
+                    reference.reset(seed=seed)
+                    for _ in range(64):
+                        cells = {(a.xcoord, a.ycoord) for a in reference.agents}
+                        if len(cells) == 2 and cells.isdisjoint(blocked):
+                            break
+                        rejected += 1
+                        reference.reset()
+                    else:
+                        self.fail("No clear reference layout")
+                    obs, _ = filtered.reset(seed=seed)
+                    self.assertEqual(agent_layout(filtered), agent_layout(reference))
+                    self.assertEqual(
+                        filtered.np_random.bit_generator.state,
+                        reference.np_random.bit_generator.state,
+                    )
+                    np.testing.assert_array_equal(obs, [[0, 0, 1, 0, 0]] * 2)
+                    self.assertEqual(filtered.count_step, 0)
+            self.assertGreater(rejected, 0)
+
+    def test_overlap_opt_in_is_independent_of_initial_sensor_and_fixed_starts(self) -> None:
+        """Check registration, option validation and reset after box movement.
+
+        Returns:
+            None. The normal sensor reads the accepted board. Fixed layouts
+            take no random draws, even when both options are enabled.
+        """
+        for invalid in (0, 1, None, "False"):
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "initial_overlap"):
+                BoxPushing(2, (6, 6), avoid_initial_overlap=invalid)
+        reference = self.make_environment(grid_dim=(6, 6))
+        reference.reset(seed=10)
+        first, second = agent_layout(reference)
+        self.assertEqual(first, second)
+        reference.reset()
+        wrapper = _BoxPushingWrapper(
+            key="BoxPushing-6x6-2a-v0",
+            avoid_initial_overlap=True,
+            observe_initial_cell=True,
+            time_limit=1,
+        )
+        self.addCleanup(wrapper.close)
+        obs, state = wrapper.reset(seed=10)
+        self.assertEqual(agent_layout(wrapper.original_env.unwrapped), agent_layout(reference))
+        np.testing.assert_array_equal(obs, reference.step([3, 3])[0])
+        np.testing.assert_array_equal(state, np.concatenate(obs))
+        self.assertEqual(wrapper.step([3, 3]), (-0.1, True, {"episode_limit": True}))
+        fixed = BoxPushing(
+            2,
+            (4, 4),
+            random_init=False,
+            avoid_initial_overlap=True,
+            observe_initial_cell=True,
+        )
+        self.addCleanup(fixed.close)
+        initial = agent_layout(fixed)
+        stream = fixed.np_random.bit_generator.state
+        fixed.reset()
+        for action in ([1, 3], [0, 3], [0, 3]):
+            fixed.step(action)
+        self.assertEqual(fixed.boxes[0].ycoord, 3.5)
+        fixed.reset()
+        self.assertEqual(agent_layout(fixed), initial)
+        self.assertEqual(fixed.np_random.bit_generator.state, stream)
+
+    def test_overlap_redraws_are_bounded(self) -> None:
+        """Exercise a board on which no sampled position is free.
+
+        Returns:
+            None. Exhausting the draw budget fails instead of starting on a box.
+        """
+        env = BoxPushing(2, (4, 4), avoid_initial_overlap=True)
+        self.addCleanup(env.close)
+        with mock.patch.object(type(env.boxes[0]), "occupies", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "64"):
+                env.reset(seed=0)
+
+    def test_blocked_move_checks_only_the_destination(self) -> None:
+        """Reproduce repeated collision penalties through real joint actions.
+
+        Returns:
+            None. When a teammate pushes a box under a player at either wall,
+            a blocked move keeps both agents and boxes still. The team pays
+            one penalty even on the last allowed step.
+        """
+        # Walk the right agent around the large box, then push the left small
+        # box onto its cell. Mirror the path to exercise the other agent order.
+        path = [[1, 0], [0, 0]] + [[3, 0]] * 2 + [[3, 2]] + [[3, 0]] * 3
+        path += [[3, 1], [3, 0], [0, 3]]
+        mirror = (0, 2, 1, 3)
+        for right in (False, True):
+            env = _BoxPushingWrapper(
+                key="BoxPushing-6x6-2a-v0",
+                random_init=False,
+                time_limit=len(path) + 1,
+                avoid_initial_overlap=True,
+                observe_initial_cell=right,
+            )
+            self.addCleanup(env.close)
+            env.reset(seed=0)
+            native = env.original_env.unwrapped
+            for a, b in path:
+                actions = [mirror[b], mirror[a]] if right else [a, b]
+                self.assertEqual(env.step(actions), (-0.1, False, {"episode_limit": False}))
+            before = agent_layout(native)
+            boxes = [(box.xcoord, box.ycoord) for box in native.boxes]
+            self.assertEqual(before[0 if right else 1][:2], boxes[int(right)])
+            actions = [0, 3] if right else [3, 0]
+            self.assertEqual(env.step(actions), (-5.1, True, {"episode_limit": True}))
+            self.assertEqual(agent_layout(native), before)
+            self.assertEqual([(box.xcoord, box.ycoord) for box in native.boxes], boxes)
+
+    def test_blocked_move_on_a_box_at_reset(self) -> None:
+        """Check a sideways push and a wall hit in the original 4x4 distribution.
+
+        Returns:
+            None. Neither action can move the player backward or apply
+            additional penalties for boxes on the original cell.
+        """
+        env = self.make_environment(grid_dim=(4, 4))
+        for seed, actions in ((6, [0, 3]), (10, [3, 0])):
+            with self.subTest(seed=seed):
+                env.reset(seed=seed)
+                before = agent_layout(env)
+                _, rewards, done, truncated, _ = env.step(actions)
+                self.assertEqual(rewards, [-5.1, -5.1])
+                self.assertEqual(agent_layout(env), before)
+                self.assertFalse(done)
+                self.assertFalse(any(truncated))
 
     def test_seed_one_agents_can_move_in_registered_task(self) -> None:
         """Exercise the formerly trapped second agent through real wrapper actions.

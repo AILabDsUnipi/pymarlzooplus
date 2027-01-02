@@ -5,6 +5,9 @@ env_args:
   # Inherit the run seed. Set env_args.seed=None explicitly for a fresh seed.
   time_limit: 60 # Maximal steps for termination
   random_init: True # random initial position of agents. Options: true, false
+  # Redraw random starts until both agents occupy distinct cells free of boxes.
+  # Fixed starts and movement during the episode are unaffected.
+  avoid_initial_overlap: False
   # Show the cell ahead before acting. False reports empty for both agents at reset.
   # This reads the starting board without moving agents or using a step.
   observe_initial_cell: False
@@ -18,11 +21,12 @@ learner_log_interval: 10000
 t_max: 20050000
 
 # Box Pushing
-# To enable the first observation, add env_args.observe_initial_cell=True
-# after "with". Keep the same setting when resuming training.
+# After "with", add env_args.avoid_initial_overlap=True for clear starts or
+# env_args.observe_initial_cell=True to see the cell ahead. They work independently.
+# Keep both settings the same when resuming training.
 # The wrapper counts the team score once. Each step costs 0.1, each collision
 # costs 5, and a delivery earns 10 per small box or 100 for the large box.
-# Start a fresh run if your previous run summed the two copies of this score.
+# Blocked agents stay put and pay one penalty each. Start a fresh run for this rule.
 # https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/box_pushing.py
-# args: key, seed, time_limit=60, random_init=False
-# RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=boxpushing with env_args.key="BoxPushing-6x6-2a-v0" env_args.time_limit=60
+# python -m pymarlzooplus.main --config=qmix --env-config=boxpushing with \
+#     env_args.key=BoxPushing-6x6-2a-v0

@@ -264,12 +264,13 @@ class TestCheckpointRegressions(unittest.TestCase):
                         read.assert_not_called()
 
     def test_shared_team_score_models_reject_doubled_training_rewards(self) -> None:
-        """Check model restores across changes in how a shared score is counted.
+        """Check model restores across changes in shared scores and blocked moves.
 
         Returns:
             None. Current checkpoints resume normally. Tasks that previously
-            multiplied a shared score reject unmarked models before tensor
-            loading. Space Invaders retains its individual reward sum.
+            multiplied a shared score or charged extra collision penalties
+            reject unmarked models before tensor loading. Space Invaders
+            retains its individual reward sum.
         """
         for env, key in (
             ("capturetarget", "CaptureTarget-6x6-1t-2a-v0"),
@@ -289,12 +290,17 @@ class TestCheckpointRegressions(unittest.TestCase):
                 if key == "space_invaders_v2":
                     self.assertNotIn("reward_scalarisation", metadata["env_args"])
                     continue
-                self.assertEqual(metadata["env_args"].pop("reward_scalarisation"), "team_score")
-                path.write_text(json.dumps(metadata))
-                with mock.patch.object(torch, "load", wraps=torch.load) as read:
-                    with self.assertRaisesRegex(ValueError, "env_args.reward_scalarisation"):
-                        learner.load_models(directory)
-                    read.assert_not_called()
+                markers = {"reward_scalarisation": "team_score"}
+                if env == "boxpushing":
+                    markers["collision_rule"] = "one_penalty_per_agent"
+                for field, value in markers.items():
+                    self.assertEqual(metadata["env_args"].pop(field), value)
+                    path.write_text(json.dumps(metadata))
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(ValueError, f"env_args.{field}"):
+                            learner.load_models(directory)
+                        read.assert_not_called()
+                    metadata["env_args"][field] = value
 
     def test_multi_speaker_listener_checkpoint_requires_the_same_pair_reduction(self) -> None:
         """Prevent training on a different scale after restoring a model.
@@ -457,6 +463,7 @@ class TestCheckpointRegressions(unittest.TestCase):
             ("mpe:SparsePredatorPrey-v0", "mpe_sparse_predator_prey_avoid_initial_capture"),
             ("CaptureTarget-6x6-1t-2a-v0", "avoid_initial_capture"),
             ("BoxPushing-6x6-2a-v0", "observe_initial_cell"),
+            ("BoxPushing-6x6-2a-v0", "avoid_initial_overlap"),
         ):
             env = "gymma" if key.startswith("mpe:") else key.partition("-")[0].lower()
             settings = {"key": key}

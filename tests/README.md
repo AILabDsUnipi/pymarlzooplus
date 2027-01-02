@@ -1311,11 +1311,23 @@ action on the original task produces the same view. The opt-in takes no
 action, uses no time or random draws, and leaves later transitions unchanged.
 Keep this setting fixed when resuming training or restoring replay.
 
+With `env_args.avoid_initial_overlap=True`, the simulator redraws both agents'
+positions and orientations until they occupy distinct cells clear of all boxes.
+Tests compare accepted starts and the next random draw with ordinary resets
+from the same seed. Both halves of the large box count as occupied. The default
+accepts the first draw. Fixed starts use no draws in either mode, and agents
+can still share cells later in an episode.
+
 Box Pushing computes one team score and returns it to both agents. The wrapper
 counts it once. Fixed layouts check an idle step (−0.1), one or two wall
 collisions (−5.1 or −10.1), one or two small deliveries (9.9 or 19.9), and
 the joint push of the large box (99.9). A delivery on the last allowed step
 still ends the task. The standalone simulator continues to return both copies.
+
+Blocked moves leave the agent in place and cost 5 per blocked agent. Tests
+push a small box onto a teammate at either wall on the registered 6x6 board.
+They also check starts inside a box on the 4x4 board. Model and replay checks
+reject the previous collision behavior and changes to the random start rule.
 
 Random columns span the configured width, with cell centers from `0.5` through
 `width - 0.5`; the bottom three starting rows are unchanged. Bounds regressions

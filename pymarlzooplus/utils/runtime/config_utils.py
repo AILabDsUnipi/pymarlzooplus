@@ -2109,8 +2109,9 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         if type(args.env_args["avoid_initial_capture"]) is not bool:
             raise ValueError("env_args.avoid_initial_capture must be a boolean")
     elif args.env == "boxpushing":
-        if type(args.env_args["observe_initial_cell"]) is not bool:
-            raise ValueError("env_args.observe_initial_cell must be a boolean")
+        for field in ("observe_initial_cell", "avoid_initial_overlap"):
+            if type(args.env_args[field]) is not bool:
+                raise ValueError(f"env_args.{field} must be a boolean")
     elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:
         validate_trainable_cnn_options(args.cnn_features_dim, args.cnn_microbatch_size)
         # A raw-image token's width is known before launching workers. Vector

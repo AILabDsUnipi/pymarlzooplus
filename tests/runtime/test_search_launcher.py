@@ -264,6 +264,15 @@ class TestSearchPreflight(unittest.TestCase):
                 [True, 0],
             ),
             (
+                {
+                    "--config": "qmix",
+                    "--env-config": "boxpushing",
+                    "env_args.key": "BoxPushing-6x6-2a-v0",
+                },
+                "env_args.avoid_initial_overlap",
+                [True, 1],
+            ),
+            (
                 {"--config": "qmix", "env_args.mpe_double_spread_avoid_positive_start": True},
                 "env_args.key",
                 ["mpe:DoubleSpread-2ag-v0", "mpe:ClimbingSpread-v0"],
@@ -663,8 +672,10 @@ class TestSearchPreflight(unittest.TestCase):
         capture = search.load_presets(["--config=qmix", "--env-config=capturetarget"])
         self.assertIs(capture["env_args"]["avoid_initial_capture"], False)
         boxes = search.load_presets(["--config=qmix", "--env-config=boxpushing"])
-        self.assertIs(boxes["env_args"]["observe_initial_cell"], False)
-        self.assertNotIn("observe_initial_cell", capture["env_args"])
+        for field in ("observe_initial_cell", "avoid_initial_overlap"):
+            self.assertIs(boxes["env_args"][field], False)
+            self.assertNotIn(field, capture["env_args"])
+            self.assertNotIn(field, other["env_args"])
         for field in reset_fields:
             self.assertNotIn(field, boxes["env_args"])
             self.assertNotIn(field, other["env_args"])
