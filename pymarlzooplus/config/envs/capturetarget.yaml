@@ -9,7 +9,15 @@ env_args:
   # A single agent on target is allowed. A first-move capture still wins.
   avoid_initial_capture: False
   target_flick_prob: 0.3  # The probability of not observing the target
-  tgt_avoid_agent: True  # Whether target keeps moving away from agents. Options: true, false
+  tgt_avoid_agent: True  # False selects random moves and ignores the two escape options below.
+  # Measure Euclidean distances along the shorter route across each pair of opposite edges.
+  tgt_wrapped_distance: False
+  # Maximize the distance to the nearest agent at each candidate cell, including staying put.
+  # False tracks only the agent closest to the target before the target moves.
+  tgt_avoid_all_agents: False
+  # With both escape options on and zero target noise, 34,596 of 46,620 nonterminal
+  # 6x6 starts cannot lead to capture. Either option alone permits capture from every start.
+  # Set tgt_trans_noise to e.g. 0.1 to allow a chance of capture from every start with both.
   tgt_trans_noise: 0.0  # Target's transition probability for arriving an unintended adjacent cell
   agent_trans_noise: 0.1  # Agent's transition probability for arriving an unintended adjacent cell
   render: False  # Whether to render the environment or not. Options: true, false
@@ -24,8 +32,9 @@ t_max: 20050000
 # Capture Target
 # The wrapper awards one point for a joint capture and zero otherwise.
 # Start a fresh run if your previous run awarded two points per capture.
-# To exclude already captured layouts, add env_args.avoid_initial_capture=True
-# after "with". Keep the same setting when resuming training.
+# After "with", add env_args.avoid_initial_capture=True to exclude already captured layouts.
+# Enable env_args.tgt_wrapped_distance=True and env_args.tgt_avoid_all_agents=True
+# independently or together. Keep the same escape policy when resuming training.
 # https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/capture_target.py
-# args: key, seed, time_limit=60, obs_one_hot=False, intermediate_r=False, target_flick_prob=0.3, tgt_avoid_agent=False, tgt_trans_noise=0.0, agent_trans_noise=0.1
-# RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=capturetarget with env_args.key="CaptureTarget-6x6-1t-2a-v0" env_args.time_limit=60
+# python -m pymarlzooplus.main --config=qmix --env-config=capturetarget with \
+#     env_args.key=CaptureTarget-6x6-1t-2a-v0

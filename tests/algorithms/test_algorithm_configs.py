@@ -767,6 +767,34 @@ class TestAlgorithmConfigs(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, field):
                         validate_algorithm_config(args)
 
+    def test_capture_target_escape_options_are_independent_booleans(self) -> None:
+        """Check the Capture Target preset and all escape policy combinations.
+
+        Returns:
+            None. Both controls default to False. The launcher accepts each
+            combination and rejects non-boolean values before workers start.
+        """
+        path = ROOT / "pymarlzooplus/config/envs/capturetarget.yaml"
+        preset = yaml.safe_load(path.read_text(encoding="utf-8"))
+        args = configured_args(
+            "qmix",
+            env=preset["env"],
+            env_args=preset["env_args"],
+            batch_size_run=1,
+        )
+        args.env_args["key"] = "CaptureTarget-6x6-1t-2a-v0"
+        fields = ("tgt_wrapped_distance", "tgt_avoid_all_agents")
+        for field in fields:
+            self.assertIs(args.env_args[field], False)
+            for invalid in (0, 1, None, "False"):
+                with self.subTest(field=field, value=invalid):
+                    with mock.patch.dict(args.env_args, {field: invalid}):
+                        with self.assertRaisesRegex(ValueError, field):
+                            validate_algorithm_config(args)
+        for values in product((False, True), repeat=len(fields)):
+            args.env_args.update(zip(fields, values))
+            validate_algorithm_config(args)
+
     def test_box_initial_cell_requires_a_boolean(self) -> None:
         """Check independent Box Pushing reset and movement options before startup.
 

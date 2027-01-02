@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from contextlib import closing, redirect_stdout
 from io import StringIO
+from itertools import product
 from typing import List, Tuple
 from unittest.mock import patch
 
@@ -339,6 +340,158 @@ class TestCaptureTargetSeeding(unittest.TestCase):
                                 break
                         self.assertTrue(actual[1])
                         self.assertTrue(np.isfinite(first.get_state()).all())
+
+    def test_escape_options_choose_independent_moves_through_the_wrapper(self) -> None:
+        """Check each distance and threat rule against known moves on the 6x6 board.
+
+        Returns:
+            None. With both agents stationary, seed 39 exposes the horizontal
+            seam and seed 279 the vertical seam. The wrapper reports the
+            resulting position and the one-step timeout in either encoding.
+        """
+        for wrapped, all_agents, one_hot in product((False, True), repeat=3):
+            with self.subTest(wrapped=wrapped, all_agents=all_agents, one_hot=one_hot), closing(
+                _CaptureTargetWrapper(
+                    key="CaptureTarget-6x6-1t-2a-v0",
+                    time_limit=1,
+                    target_flick_prob=0.0,
+                    obs_one_hot=one_hot,
+                    tgt_wrapped_distance=wrapped,
+                    tgt_avoid_all_agents=all_agents,
+                )
+            ) as env:
+                # Each tuple lists the original choice, all agents only,
+                # wrapped distances only and both options together.
+                for seed, cells in (
+                    (39, ((0, 3), (5, 4), (4, 3), (4, 3))),
+                    (279, ((3, 5), (2, 0), (3, 1), (3, 1))),
+                ):
+                    env.reset(seed=seed)
+                    self.assertEqual(env.step([4, 4]), (0.0, True, {"episode_limit": True}))
+                    goal = cells[2 * int(wrapped) + int(all_agents)]
+                    native = env.original_env.unwrapped
+                    np.testing.assert_array_equal(native.target_positions, [goal])
+                    for obs in env.get_obs():
+                        if one_hot:
+                            self.assertEqual(np.argmax(obs[36:]), goal[1] * 6 + goal[0])
+                        else:
+                            np.testing.assert_allclose(obs[2:], np.asarray(goal) / 2.5)
+                    state = np.concatenate(env.get_obs()).astype(np.float32)
+                    np.testing.assert_array_equal(env.get_state(), state)
+
+    def test_escape_uses_all_agents_and_preserves_seeded_ties(self) -> None:
+        """Check tied threats, a third pursuer and the explicit pair-sum helper.
+
+        Returns:
+            None. The all-agent policy is invariant to agent order and samples
+            tied best directions from the simulator stream. Rectangular axes
+            wrap independently, and staying put remains a candidate.
+        """
+        for wrapped in (False, True):
+            env = CaptureTarget(
+                1,
+                2,
+                (6, 6),
+                tgt_wrapped_distance=wrapped,
+                tgt_avoid_all_agents=True,
+            )
+            self.addCleanup(env.close)
+            # The target sits between two agents. Only west and east keep a
+            # distance of sqrt(2) from both pursuers.
+            env.reset(seed=50)
+            expected = env.np_random.choice([2, 3], size=20)
+            for order in (1, -1):
+                env.reset(seed=50)
+                env.agent_positions = env.agent_positions[::order].copy()
+                actual = [env.get_tgt_moves()[0] for _ in range(20)]
+                np.testing.assert_array_equal(actual, expected)
+
+        rectangular = CaptureTarget(
+            1,
+            3,
+            (7, 4),
+            tgt_wrapped_distance=True,
+            tgt_avoid_all_agents=True,
+        )
+        self.addCleanup(rectangular.close)
+        rectangular.reset(seed=2)
+        self.assertEqual(rectangular.get_tgt_moves().tolist(), [0])
+        self.assertEqual(rectangular.get_tgt_moves(single=False).tolist(), [2])
+        rectangular.reset(seed=8)
+        self.assertEqual(rectangular.get_tgt_moves().tolist(), [4])
+
+    def test_joint_escape_preserves_target_noise_and_multistep_capture(self) -> None:
+        """Check reachable and unreachable starts with both escape options enabled.
+
+        Returns:
+            None. A nearby agent can pursue a noiseless target from seed 10.
+            At seed 5 both agents start out of reach, and only the noisy
+            target permits capture on the last allowed move.
+        """
+        chase = [(2, 0), (1, 1), (1, 3), (1, 1), (2, 0)]
+        distant = [(2, 3), (2, 0), (4, 3)]
+        for seed, noise, actions, won in (
+            (10, 0.0, chase, True),
+            (5, 0.0, distant, False),
+            (5, 0.1, distant, True),
+        ):
+            with self.subTest(seed=seed, noise=noise), closing(
+                _CaptureTargetWrapper(
+                    key="CaptureTarget-6x6-1t-2a-v0",
+                    time_limit=len(actions),
+                    agent_trans_noise=0.0,
+                    tgt_trans_noise=noise,
+                    tgt_wrapped_distance=True,
+                    tgt_avoid_all_agents=True,
+                )
+            ) as env:
+                env.reset(seed=seed)
+                for move in actions[:-1]:
+                    self.assertEqual(env.step(move), (0.0, False, {"episode_limit": False}))
+                self.assertEqual(
+                    env.step(actions[-1]),
+                    (float(won), True, {"episode_limit": not won}),
+                )
+
+    def test_escape_options_validate_booleans_and_leave_random_targets_unchanged(self) -> None:
+        """Check invalid switches and random target behavior with both enabled.
+
+        Returns:
+            None. Random targets keep the same observations, motion noise,
+            rewards, endings and generator state across continuing resets.
+        """
+        for field in ("tgt_wrapped_distance", "tgt_avoid_all_agents"):
+            for invalid in (0, 1, None, "False"):
+                with self.subTest(field=field, value=invalid):
+                    with self.assertRaisesRegex(ValueError, field):
+                        CaptureTarget(1, 2, (6, 6), **{field: invalid})
+        original = self.make_environment(target_noise=0.2, avoid_agents=False)
+        changed = CaptureTarget(
+            1,
+            2,
+            (6, 6),
+            terminate_step=40,
+            tgt_trans_noise=0.2,
+            tgt_avoid_agent=False,
+            tgt_wrapped_distance=True,
+            tgt_avoid_all_agents=True,
+        )
+        self.addCleanup(changed.close)
+        for seed in (50, None):
+            original.reset(seed=seed)
+            changed.reset(seed=seed)
+            for actions in product(range(5), repeat=2):
+                expected = original.step(actions)
+                actual = changed.step(actions)
+                self.assert_same_positions(original, changed)
+                np.testing.assert_array_equal(actual[0], expected[0])
+                self.assertEqual(actual[1:], expected[1:])
+                if actual[2]:
+                    break
+            self.assertEqual(
+                original.np_random.bit_generator.state,
+                changed.np_random.bit_generator.state,
+            )
 
     def test_capture_filter_replays_full_layout_and_flicker_draws(self) -> None:
         """Check valid and rejected layouts under both observation encodings.

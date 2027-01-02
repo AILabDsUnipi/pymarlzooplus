@@ -2106,8 +2106,9 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.env_args["rware_request_replacement"],
         )
     elif args.env == "capturetarget":
-        if type(args.env_args["avoid_initial_capture"]) is not bool:
-            raise ValueError("env_args.avoid_initial_capture must be a boolean")
+        for field in ("avoid_initial_capture", "tgt_wrapped_distance", "tgt_avoid_all_agents"):
+            if type(args.env_args[field]) is not bool:
+                raise ValueError(f"env_args.{field} must be a boolean")
     elif args.env == "boxpushing":
         for field in ("observe_initial_cell", "avoid_initial_overlap", "simultaneous_moves"):
             if type(args.env_args[field]) is not bool:

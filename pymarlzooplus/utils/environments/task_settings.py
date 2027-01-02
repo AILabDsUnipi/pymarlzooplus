@@ -618,8 +618,14 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
         # Older runs summed a copy per agent and had no reward marker.
         # Record the effective units only in model and replay metadata.
         settings["reward_scalarisation"] = "team_score"
-    if env == "capturetarget" and settings.get("avoid_initial_capture") is False:
-        del settings["avoid_initial_capture"]
+    if env == "capturetarget":
+        if settings.get("avoid_initial_capture") is False:
+            del settings["avoid_initial_capture"]
+        # A uniformly moving target never evaluates the escape policy.
+        # Disabled switches also match runs made before these options existed.
+        for field in ("tgt_wrapped_distance", "tgt_avoid_all_agents"):
+            if settings.get("tgt_avoid_agent") is False or settings.get(field) is False:
+                settings.pop(field, None)
     if env == "boxpushing":
         # A blocked action used to move an agent backward and charge extra
         # penalties. Replay from those runs contains different transitions.

@@ -256,6 +256,24 @@ class TestSearchPreflight(unittest.TestCase):
             ),
             (
                 {
+                    "--config": "qmix",
+                    "--env-config": "capturetarget",
+                    "env_args.key": "CaptureTarget-6x6-1t-2a-v0",
+                },
+                "env_args.tgt_wrapped_distance",
+                [True, 0],
+            ),
+            (
+                {
+                    "--config": "updet",
+                    "--env-config": "capturetarget",
+                    "env_args.key": "CaptureTarget-6x6-1t-2a-v0",
+                },
+                "env_args.tgt_avoid_all_agents",
+                [False, 1],
+            ),
+            (
+                {
                     "--config": "updet",
                     "--env-config": "boxpushing",
                     "env_args.key": "BoxPushing-6x6-2a-v0",
@@ -681,6 +699,10 @@ class TestSearchPreflight(unittest.TestCase):
         capture = search.load_presets(["--config=qmix", "--env-config=capturetarget"])
         self.assertIs(capture["env_args"]["avoid_initial_capture"], False)
         boxes = search.load_presets(["--config=qmix", "--env-config=boxpushing"])
+        for field in ("tgt_wrapped_distance", "tgt_avoid_all_agents"):
+            self.assertIs(capture["env_args"][field], False)
+            self.assertNotIn(field, boxes["env_args"])
+            self.assertNotIn(field, other["env_args"])
         for field in ("observe_initial_cell", "avoid_initial_overlap", "simultaneous_moves"):
             self.assertIs(boxes["env_args"][field], False)
             self.assertNotIn(field, capture["env_args"])

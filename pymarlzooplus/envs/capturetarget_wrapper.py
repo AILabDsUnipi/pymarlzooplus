@@ -85,8 +85,8 @@ class _CaptureTargetWrapper(MultiAgentEnv):
             truncated. Defaults to ``500``.
         render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
             plotting behavior. Defaults to ``False``.
-        kwargs (Any): Additional named options forwarded to the wrapped implementation or
-            configuration builder, including avoid_initial_capture.
+        kwargs: Simulator options including avoid_initial_capture,
+            tgt_wrapped_distance and tgt_avoid_all_agents.
     """
 
     def __init__(
@@ -110,17 +110,17 @@ class _CaptureTargetWrapper(MultiAgentEnv):
                 truncated. Defaults to ``500``.
             render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
                 plotting behavior. Defaults to ``False``.
-            kwargs (Any): Additional named options forwarded to the wrapped implementation or
-                configuration builder. Set avoid_initial_capture to True to redraw
-                starts with both agents already on the target.
+            kwargs: Simulator settings. Set avoid_initial_capture to redraw captured
+                starts. Evasive targets can use tgt_wrapped_distance for shorter
+                paths across edges and tgt_avoid_all_agents to consider every pursuer.
 
         Returns:
             None. Owns the Gymnasium environment until close. If setup fails,
             the backend is closed before the original exception propagates.
 
         Raises:
-            ValueError: The episode budget is invalid or the task ID is already
-                registered with different settings.
+            ValueError: The episode budget, reset or escape option is invalid,
+                or the task ID is already registered with different settings.
         """
 
         super().__init__(seed=seed)

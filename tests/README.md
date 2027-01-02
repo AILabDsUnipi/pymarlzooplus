@@ -1466,6 +1466,27 @@ observation flicker on rejected layouts so seed 935 matches the second
 unfiltered reset in either encoding. Seed 14 keeps one agent on target.
 The default keeps all starts. The first move can still win the game.
 
+The default evasive target tracks the agent currently closest in ordinary
+Euclidean distance. `env_args.tgt_wrapped_distance=True` uses the shorter
+offset across each axis for both agent selection and candidate scoring.
+`env_args.tgt_avoid_all_agents=True` scores each candidate by its distance
+to the closest agent at that cell. Staying put is one of the five choices.
+The two options are independent. Random targets ignore them. Model and
+replay checks reject changes to the effective escape policy during training.
+
+Seeds 39 and 279 exercise opposite edges in both encodings. Seed 50 places
+the target between two agents. With all-agent scoring it chooses west or
+east using the same random stream regardless of agent order. A rectangular
+board checks a third pursuer and the option to stay still.
+
+With both options enabled and zero target movement noise on the 6x6
+board, an agent must start on or next to the target for capture to be
+possible. If neither agent can reach the target, they can cover at most
+four of its five candidate cells within one step. The target will always
+choose a cell outside their reach. Seed 10 permits a five-step capture.
+At seed 5 the same three actions time out with zero target noise and
+win with `env_args.tgt_trans_noise=0.1`.
+
 At seed 34 with movement noise disabled, actions `[0, 1]` capture the target.
 The native result is `[1.0, 1.0]` and the wrapper records 1.0. Without a
 capture the reward stays zero, including on a timeout.

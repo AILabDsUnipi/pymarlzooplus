@@ -615,6 +615,8 @@ class TestReplayCheckpoint(unittest.TestCase):
             ("mpe:SimpleWorldComm-v0", "mpe_world_comm_avoid_positive_start"),
             ("mpe:SparsePredatorPrey-v0", "mpe_sparse_predator_prey_avoid_initial_capture"),
             ("CaptureTarget-6x6-1t-2a-v0", "avoid_initial_capture"),
+            ("CaptureTarget-6x6-1t-2a-v0", "tgt_wrapped_distance"),
+            ("CaptureTarget-6x6-1t-2a-v0", "tgt_avoid_all_agents"),
             ("BoxPushing-6x6-2a-v0", "observe_initial_cell"),
             ("BoxPushing-6x6-2a-v0", "avoid_initial_overlap"),
             ("BoxPushing-6x6-2a-v0", "simultaneous_moves"),

@@ -55,13 +55,15 @@ class CaptureTarget(gym.Env):
             observation. Defaults to ``0.3``.
         obs_one_hot (bool): Whether discrete observation features are encoded as one-hot
             vectors. Defaults to ``False``.
-        tgt_avoid_agent (bool): Whether the target movement policy avoids cells occupied by
-            agents. Defaults to ``True``.
+        tgt_avoid_agent: Escape from pursuers when True, move randomly when False.
         tgt_trans_noise (float): Probability or magnitude of the configured transition or
             observation noise. Defaults to ``0.0``.
         agent_trans_noise (float): Probability or magnitude of the configured transition or
             observation noise. Defaults to ``0.1``.
         avoid_initial_capture: Redraw layouts in which all agents start on their target.
+        tgt_wrapped_distance: Measure escape distances across opposite board edges.
+        tgt_avoid_all_agents: Score each target move by its distance to the
+            nearest agent after that move. Both escape options default to False.
 
     Attributes:
         np_random (numpy.random.Generator): Owned stream for initial positions, movement
@@ -85,6 +87,8 @@ class CaptureTarget(gym.Env):
         tgt_trans_noise: float = 0.0,
         agent_trans_noise: float = 0.1,
         avoid_initial_capture: bool = False,
+        tgt_wrapped_distance: bool = False,
+        tgt_avoid_all_agents: bool = False,
     ) -> None:
         """Initialize the configured object state and dimensions.
 
@@ -103,27 +107,37 @@ class CaptureTarget(gym.Env):
                 observation. Defaults to ``0.3``.
             obs_one_hot (bool): Whether discrete observation features are encoded as one-hot
                 vectors. Defaults to ``False``.
-            tgt_avoid_agent (bool): Whether the target movement policy avoids cells occupied by
-                agents. Defaults to ``True``.
+            tgt_avoid_agent: Use the escape policy. False chooses uniformly
+                among the five directions and ignores both escape options.
             tgt_trans_noise (float): Probability or magnitude of the configured transition or
                 observation noise. Defaults to ``0.0``.
             agent_trans_noise (float): Probability or magnitude of the configured transition or
                 observation noise. Defaults to ``0.1``.
             avoid_initial_capture: True rejects starts that already satisfy
                 joint capture. False accepts the first draw.
+            tgt_wrapped_distance: Use the shorter displacement along each
+                wrapping axis when computing Euclidean distances.
+            tgt_avoid_all_agents: Maximize the minimum distance to all agents
+                at each candidate cell. False tracks one currently closest agent.
 
         Returns:
             None: Initializes the instance in place.
 
         Raises:
-            ValueError: The initial capture setting is not a boolean.
+            ValueError: A reset or escape option is not a boolean.
         """
 
         # Establish resource ownership before task validation or allocation can fail.
         self.viewer: Optional[rendering.Viewer] = None
         if type(avoid_initial_capture) is not bool:
             raise ValueError("env_args.avoid_initial_capture must be a boolean")
+        if type(tgt_wrapped_distance) is not bool:
+            raise ValueError("env_args.tgt_wrapped_distance must be a boolean")
+        if type(tgt_avoid_all_agents) is not bool:
+            raise ValueError("env_args.tgt_avoid_all_agents must be a boolean")
         self.avoid_initial_capture: bool = avoid_initial_capture
+        self.tgt_wrapped_distance: bool = tgt_wrapped_distance
+        self.tgt_avoid_all_agents: bool = tgt_avoid_all_agents
 
         # env generic settings
         self.n_target = n_target
@@ -371,29 +385,40 @@ class CaptureTarget(gym.Env):
     # Helper functions
 
     def get_tgt_moves(self, single: bool = True) -> ndarray:
-        """Choose a legal wrapping-grid move maximizing distance from the closest agent or the
-        two-agent distance sum.
+        """Choose an escape direction after the agents finish moving.
 
         Args:
-            single (bool): Whether to use the single-instance variant of the requested
-                representation. Defaults to ``True``.
+            single: True uses the configured escape policy. Explicit False
+                retains the alternative sum of distances to the first two
+                agents. Both use the selected distance metric.
 
         Returns:
-            ndarray: Target movement indices or displacement vectors for the selected
-                transition.
+            One direction index in a shape-(1,) array. The environment
+            generator chooses uniformly among tied maxima. Movement noise
+            is applied later by move().
+
+        Raises:
+            AssertionError: The board does not contain exactly one target.
         """
         assert self.target_positions.shape[0] == 1
         moves = self.wrap_positions(DIRECTION + self.target_positions)
-        if single:
-            cl_agt_idx = np.linalg.norm(
-                self.agent_positions - self.target_positions, axis=1
-            ).argmin()
-            h = np.linalg.norm(self.agent_positions[cl_agt_idx] - moves, axis=1)
+
+        # Compare every agent to every candidate along the two board axes.
+        # The shorter offset can cross a different edge on each axis.
+        offsets = np.abs(self.agent_positions[:, None, :] - moves[None, :, :])
+        if self.tgt_wrapped_distance:
+            offsets = np.minimum(offsets, np.array([self.x_len, self.y_len]) - offsets)
+        distances = np.linalg.norm(offsets, axis=2)
+        if not single:
+            scores = distances[0] + distances[1]
+        elif self.tgt_avoid_all_agents:
+            scores = distances.min(axis=0)
         else:
-            h_0 = np.linalg.norm(self.agent_positions[0] - moves, axis=1)
-            h_1 = np.linalg.norm(self.agent_positions[1] - moves, axis=1)
-            h = h_0 + h_1
-        return self.np_random.choice(np.where(h == h.max())[0], size=1)
+            # The last candidate is STAY. Its column identifies the nearest
+            # agent before the target moves, retaining the original tie order.
+            closest = distances[:, -1].argmin()
+            scores = distances[closest]
+        return self.np_random.choice(np.flatnonzero(scores == scores.max()), size=1)
 
     def move(
         self, positions: Sequence[Tuple[int, int]], directions: Sequence[int], noise: float = 0.0
