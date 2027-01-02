@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+from io import StringIO
 from typing import List, Tuple
 from unittest.mock import patch
 
@@ -403,6 +404,32 @@ class TestCaptureTargetSeeding(unittest.TestCase):
             wrapper.reset(seed=34)
             self.assertFalse(native.target_captured())
             self.assertEqual(wrapper.step([0, 1]), (2.0, True, {"episode_limit": False}))
+
+    def test_debug_step_reports_capture_before_target_movement(self) -> None:
+        """Check diagnostics with and without a target action on the first step.
+
+        Returns:
+            None. A joint capture before the target moves has no target action
+            to print. The transition and random stream match a normal step.
+        """
+        env = self.make_environment(agent_noise=0.0)
+        for seed, actions, captured in ((34, [0, 1], True), (0, [4, 4], False)):
+            with self.subTest(seed=seed):
+                env.reset(seed=seed)
+                expected = env.step(actions)
+                state = env.np_random.bit_generator.state
+                env.reset(seed=seed)
+                output = StringIO()
+                with patch.object(env, "render") as render, redirect_stdout(output):
+                    actual = env.step(actions, debug=True)
+                render.assert_called_once_with()
+                self.assertEqual(bool(actual[2]), captured)
+                report = " ".join(output.getvalue().split())
+                self.assertEqual("Target captured before moving" in report, captured)
+                self.assertEqual("Target action" in report, not captured)
+                np.testing.assert_array_equal(actual[0], expected[0])
+                self.assertEqual(actual[1:], expected[1:])
+                self.assertEqual(env.np_random.bit_generator.state, state)
 
     def test_wrapper_preserves_capture_and_time_limit_semantics(self) -> None:
         """Exercise actual capture and a truncation on the same one-step budget boundary.

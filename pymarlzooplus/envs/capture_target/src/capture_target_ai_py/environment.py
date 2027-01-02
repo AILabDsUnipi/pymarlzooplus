@@ -269,13 +269,16 @@ class CaptureTarget(gym.Env):
         Args:
             actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
                 action ordering exposed by this environment.
-            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
-                plotting behavior. Defaults to ``False``.
+            debug: Render the resulting state and print actions. When the agents
+                catch the target before its turn, report the capture directly.
 
         Returns:
             Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]: Tuple containing
                 final observations, per-agent capture rewards, capture termination,
                 per-agent external-budget truncation, and diagnostics in that order.
+
+        Raises:
+            AssertionError: The joint action does not have one entry per agent.
         """
         self.step_n += 1
         assert len(actions) == self.n_agent
@@ -284,6 +287,7 @@ class CaptureTarget(gym.Env):
             self.agent_positions, actions, noise=self.agent_trans_noise
         )
 
+        target_directions: Optional[ndarray] = None
         if not self.target_captured():
             if not self.tgt_avoid_agent:
                 target_directions = self.np_random.integers(
@@ -303,7 +307,10 @@ class CaptureTarget(gym.Env):
             self.render()
             print(" ")
             print("Actions list:")
-            print("Target  \t action \t\t{}".format(ACTIONS[target_directions[0]]))
+            if target_directions is None:
+                print("Target captured before moving")
+            else:
+                print("Target  \t action \t\t{}".format(ACTIONS[target_directions[0]]))
             print(" ")
             print("Agent_0 \t action \t\t{}".format(ACTIONS[actions[0]]))
             print(" ")
