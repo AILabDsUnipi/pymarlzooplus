@@ -795,11 +795,43 @@ class TestAlgorithmConfigs(unittest.TestCase):
             args.env_args.update(zip(fields, values))
             validate_algorithm_config(args)
 
+    def test_capture_target_sensor_and_movement_settings(self) -> None:
+        """Validate Capture Target inputs before allocating a simulator.
+
+        Returns:
+            None. Sensor and policy switches require booleans. All three
+            probabilities support both endpoints and reject invalid values.
+        """
+        path = ROOT / "pymarlzooplus/config/envs/capturetarget.yaml"
+        preset = yaml.safe_load(path.read_text(encoding="utf-8"))
+        args = configured_args(
+            "qmix",
+            env=preset["env"],
+            env_args=preset["env_args"],
+            batch_size_run=1,
+        )
+        args.env_args["key"] = "CaptureTarget-6x6-1t-2a-v0"
+        for field in ("obs_one_hot", "tgt_avoid_agent"):
+            for value in (1, 0, "False", None):
+                with self.subTest(field=field, value=value):
+                    with mock.patch.dict(args.env_args, {field: value}):
+                        with self.assertRaisesRegex(ValueError, field):
+                            validate_algorithm_config(args)
+        for field in ("target_flick_prob", "agent_trans_noise", "tgt_trans_noise"):
+            for value in (True, None, "0.1", -0.1, 1.1, float("inf"), float("nan")):
+                with self.subTest(field=field, value=value):
+                    with mock.patch.dict(args.env_args, {field: value}):
+                        with self.assertRaisesRegex(ValueError, field):
+                            validate_algorithm_config(args)
+            for value in (0, 1, 0.1):
+                with mock.patch.dict(args.env_args, {field: value}):
+                    validate_algorithm_config(args)
+
     def test_box_initial_cell_requires_a_boolean(self) -> None:
         """Check independent Box Pushing reset and movement options before startup.
 
         Returns:
-            None. All eight combinations are supported. Numeric substitutes,
+            None. All sixteen combinations are supported. Numeric substitutes,
             nulls and strings fail validation before workers start.
         """
         path = ROOT / "pymarlzooplus/config/envs/boxpushing.yaml"
@@ -811,9 +843,14 @@ class TestAlgorithmConfigs(unittest.TestCase):
             batch_size_run=1,
         )
         args.env_args["key"] = "BoxPushing-6x6-2a-v0"
-        fields = ("observe_initial_cell", "avoid_initial_overlap", "simultaneous_moves")
+        fields = (
+            "random_init",
+            "observe_initial_cell",
+            "avoid_initial_overlap",
+            "simultaneous_moves",
+        )
         for field in fields:
-            self.assertIs(args.env_args[field], False)
+            self.assertIs(args.env_args[field], field == "random_init")
             for invalid in (0, 1, None, "False"):
                 args.env_args[field] = invalid
                 with self.subTest(field=field, value=invalid):

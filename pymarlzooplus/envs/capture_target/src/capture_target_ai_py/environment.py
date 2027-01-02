@@ -34,6 +34,8 @@ from pymarlzooplus.envs.capture_target.src.capture_target_ai_py.assets import (
     DIRECTION,
     TRANSLATION_TABLE,
 )
+from pymarlzooplus.envs.multiagentenv import checked_discrete_actions
+from pymarlzooplus.utils.environments.task_settings import validate_capture_probabilities
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -109,10 +111,8 @@ class CaptureTarget(gym.Env):
                 vectors. Defaults to ``False``.
             tgt_avoid_agent: Use the escape policy. False chooses uniformly
                 among the five directions and ignores both escape options.
-            tgt_trans_noise (float): Probability or magnitude of the configured transition or
-                observation noise. Defaults to ``0.0``.
-            agent_trans_noise (float): Probability or magnitude of the configured transition or
-                observation noise. Defaults to ``0.1``.
+            tgt_trans_noise: Probability of a lateral target move in [0, 1].
+            agent_trans_noise: Probability of a lateral agent move in [0, 1].
             avoid_initial_capture: True rejects starts that already satisfy
                 joint capture. False accepts the first draw.
             tgt_wrapped_distance: Use the shorter displacement along each
@@ -124,11 +124,16 @@ class CaptureTarget(gym.Env):
             None: Initializes the instance in place.
 
         Raises:
-            ValueError: A reset or escape option is not a boolean.
+            ValueError: A switch is not boolean or a probability is invalid.
         """
 
         # Establish resource ownership before task validation or allocation can fail.
         self.viewer: Optional[rendering.Viewer] = None
+        validate_capture_probabilities(target_flick_prob, agent_trans_noise, tgt_trans_noise)
+        if type(obs_one_hot) is not bool:
+            raise ValueError("env_args.obs_one_hot must be a boolean")
+        if type(tgt_avoid_agent) is not bool:
+            raise ValueError("env_args.tgt_avoid_agent must be a boolean")
         if type(avoid_initial_capture) is not bool:
             raise ValueError("env_args.avoid_initial_capture must be a boolean")
         if type(tgt_wrapped_distance) is not bool:
@@ -281,8 +286,8 @@ class CaptureTarget(gym.Env):
         Both flags may be set when capture occurs on the last allowed transition.
 
         Args:
-            actions (Union[int, Sequence[int], ndarray]): Discrete action or joint action in the
-                action ordering exposed by this environment.
+            actions: One discrete direction index per agent in policy order.
+                A trailing singleton axis is allowed.
             debug: Render the resulting state and print actions. When the agents
                 catch the target before its turn, report the capture directly.
 
@@ -292,10 +297,11 @@ class CaptureTarget(gym.Env):
                 per-agent external-budget truncation, and diagnostics in that order.
 
         Raises:
-            AssertionError: The joint action does not have one entry per agent.
+            ValueError: The joint action is invalid. No step is spent and
+                positions and the random stream are unchanged.
         """
+        actions = checked_discrete_actions(actions, self.n_agent, len(TRANSLATION_TABLE))
         self.step_n += 1
-        assert len(actions) == self.n_agent
 
         self.agent_positions = self.move(
             self.agent_positions, actions, noise=self.agent_trans_noise
@@ -341,12 +347,12 @@ class CaptureTarget(gym.Env):
     def get_obs(self, debug: bool = False) -> ndarray:
         """Concatenate each agent's location with normalized or one-hot target-location features.
 
-        Apply target flicker after encoding so observations can hide target positions without
-        changing the underlying world state.
+        Apply target flicker after encoding. A hidden target has an all-zero
+        one-hot vector or a pair of negative coordinates.
 
         Args:
-            debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
-                plotting behavior. Defaults to ``False``.
+            debug: Print each agent's location and the target coordinates it
+                observes. Hidden targets display [-1, -1] in both encodings.
 
         Returns:
             ndarray: Concatenate each agent's location with normalized or one-hot
@@ -368,13 +374,14 @@ class CaptureTarget(gym.Env):
 
         if debug:
             print("Observations list:")
+            missing = 0.0 if self.obs_one_hot else -1.0
             for i in range(self.n_agent):
                 print("Agent_" + str(i) + " \t self_loc  \t\t{}".format(self.agent_positions[i]))
                 print(
                     "          "
                     + " \t tgt_loc  \t\t{}".format(
                         self.target_positions[0]
-                        if not all(tgt_pos_obs[i] == -1.0)
+                        if not np.all(tgt_pos_obs[i] == missing)
                         else np.array([-1, -1])
                     )
                 )
@@ -516,18 +523,18 @@ class CaptureTarget(gym.Env):
             flicker = np.stack([np.array([-1, -1]) for _ in range(N.shape[0])])
         return N * mask + flicker * np.logical_not(mask)
 
-    def normalize_positions(self, positions: Sequence[Tuple[int, int]]) -> ndarray:
-        """Center and scale positions by the grid midpoint for vector observations.
+    def normalize_positions(self, positions: Union[Sequence[Tuple[int, int]], ndarray]) -> ndarray:
+        """Scale each coordinate by the midpoint of its grid axis.
 
         Args:
-            positions (Sequence[Tuple[int, int]]): Ordered collection of grid coordinates used
-                as starts, goals, or feature locations.
+            positions: An (entities, 2) array of integer grid coordinates.
 
         Returns:
-            ndarray: Center and scale positions by the grid midpoint for vector observations.
+            Floating-point coordinates in [0, 2]. A one-cell axis has only
+            coordinate zero, so a unit divisor keeps it at zero.
         """
-        X, Y = np.split(positions, 2, axis=1)
-        return np.concatenate([X / self.x_mean, Y / self.y_mean], axis=1)
+        scale = (self.x_mean or 1.0, self.y_mean or 1.0)
+        return np.asarray(positions) / scale
 
     def one_hot_positions(self, positions: Sequence[Tuple[int, int]]) -> ndarray:
         """Encode positions as one-hot grid-location observations.

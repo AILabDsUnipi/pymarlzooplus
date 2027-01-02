@@ -1303,6 +1303,10 @@ interleaved environments, and independence from global NumPy draws. Fixed agent
 and box layouts remain unchanged. Paired wrapper rollouts must reproduce exact
 agent coordinates and orientations, observations, states, rewards, and endings.
 
+The simulator validates both action indices before either agent acts.
+A rejected joint action leaves the board and remaining budget unchanged
+in both sequential and simultaneous movement modes.
+
 The default initial observation reports an empty cell ahead for both agents.
 With `env_args.observe_initial_cell=True`, the first observation and centralized
 state use the normal cell sensor. Seeds 0, 1, 36 and 79 expose a wall, a
@@ -1459,6 +1463,11 @@ and target movement noise use the environment's own generator, alongside initial
 positions, target decisions, observation flicker, and backend action sampling.
 `reset(seed=n)` and `seed(n); reset()` restart that stream. Unseeded resets continue
 it, and `seed(None)` reports the stored seed without rewinding or consuming a draw.
+
+Invalid joint actions leave the native episode budget, positions and random
+stream intact. Retrying with a valid action reproduces the reference rollout.
+Debug output respects each agent's target visibility in both encodings.
+Vector coordinates on one-cell axes stay at zero.
 
 With `env_args.avoid_initial_capture=True`, Capture Target redraws both
 agents and the target when all three already share a cell. It consumes

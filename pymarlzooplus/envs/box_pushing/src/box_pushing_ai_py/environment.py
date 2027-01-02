@@ -25,6 +25,7 @@ from pymarlzooplus.envs.box_pushing.src.box_pushing_ai_py.assets import (
     Agent,
     Box,
 )
+from pymarlzooplus.envs.multiagentenv import checked_discrete_actions
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -112,6 +113,8 @@ class BoxPushing(gym.Env):
 
         # Establish resource ownership before task validation or allocation can fail.
         self.viewer: Optional[rendering.Viewer] = None
+        if type(random_init) is not bool:
+            raise ValueError("env_args.random_init must be a boolean")
         if type(observe_initial_cell) is not bool:
             raise ValueError("env_args.observe_initial_cell must be a boolean")
         if type(avoid_initial_overlap) is not bool:
@@ -340,9 +343,11 @@ class BoxPushing(gym.Env):
                 A delivery on the last allowed step still represents a terminal state.
 
         Raises:
-            AssertionError: An individual action exceeds the last action index.
+            ValueError: The joint action is invalid. No step is spent and the
+                agents, boxes and push state are unchanged.
         """
 
+        actions = checked_discrete_actions(actions, self.n_agent, len(ACTIONS))
         rewards = -0.1
         terminate = 0
 

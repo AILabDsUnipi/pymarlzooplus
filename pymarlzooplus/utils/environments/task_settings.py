@@ -4,7 +4,7 @@ import json
 import re
 from ast import literal_eval
 from enum import Enum
-from numbers import Integral
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -54,6 +54,33 @@ _EXECUTION_OPTIONS = {
     "centralized_image_encoding",
     "given_observation_space",
 }
+
+
+def validate_capture_probabilities(
+    target_flick_prob: float,
+    agent_trans_noise: float,
+    tgt_trans_noise: float,
+) -> None:
+    """Check Capture Target randomness before any simulator state can change.
+
+    Args:
+        target_flick_prob: Per-agent probability of hiding the target.
+        agent_trans_noise: Probability of an unintended lateral agent move.
+        tgt_trans_noise: Probability of an unintended lateral target move.
+
+    Returns:
+        None. Zero and one are valid for all three settings.
+
+    Raises:
+        ValueError: A probability is boolean, nonnumeric or outside [0, 1].
+    """
+    for field, value in (
+        ("target_flick_prob", target_flick_prob),
+        ("agent_trans_noise", agent_trans_noise),
+        ("tgt_trans_noise", tgt_trans_noise),
+    ):
+        if isinstance(value, bool) or not isinstance(value, Real) or not 0 <= value <= 1:
+            raise ValueError(f"env_args.{field} must be a number in [0, 1]")
 
 
 def mpe_scenario(key: str, options: Dict[str, Any]) -> Optional[str]:

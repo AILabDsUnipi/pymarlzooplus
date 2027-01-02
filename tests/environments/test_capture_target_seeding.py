@@ -110,6 +110,56 @@ class TestCaptureTargetSeeding(unittest.TestCase):
             self.assertTrue(environment.observation_space.contains(observation))
             self.assertEqual(observation.shape[1], environment.obs_size[0])
 
+    def test_bad_noise_and_boolean_settings_fail_at_construction(self) -> None:
+        """Check simulator inputs before the first layout or movement draw.
+
+        Returns:
+            None. Neither numeric strings nor booleans supply a probability.
+            Endpoints are valid for movement noise and observation flicker.
+        """
+        for field in ("target_flick_prob", "agent_trans_noise", "tgt_trans_noise"):
+            for value in (True, False, "0.5", None, -0.01, 1.01, np.inf, np.nan):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, field):
+                        CaptureTarget(1, 2, (6, 6), **{field: value})
+            for value in (0, 1, np.float32(0.5)):
+                with closing(CaptureTarget(1, 2, (6, 6), **{field: value})) as env:
+                    env.reset(seed=39)
+                    self.assertTrue(np.isfinite(env.step([0, 2])[0]).all())
+        for field in ("obs_one_hot", "tgt_avoid_agent"):
+            for value in (1, 0, "False", None):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, field):
+                        CaptureTarget(1, 2, (6, 6), **{field: value})
+
+    def test_invalid_joint_action_preserves_the_next_transition(self) -> None:
+        """Check that rejecting an action does not spend a step or sample movement noise.
+
+        Returns:
+            None. A corrected action after any rejection reproduces the same
+            positions, observation flicker, episode flags and random stream.
+        """
+        env = self.make_environment(agent_noise=0.3, target_noise=0.2)
+        reference = self.make_environment(agent_noise=0.3, target_noise=0.2)
+        env.reset(seed=39)
+        reference.reset(seed=39)
+        for invalid in ([0], [0, 4, 1], [-1, 4], [0, 5], [0, 1.5], [0, True], [[0, 1], [2]]):
+            with self.subTest(actions=invalid):
+                with self.assertRaises(ValueError):
+                    env.step(invalid)
+                self.assertEqual(env.step_n, 0)
+                self.assert_same_positions(reference, env)
+                self.assertEqual(
+                    env.np_random.bit_generator.state,
+                    reference.np_random.bit_generator.state,
+                )
+        actual = env.step(np.array([[0], [4]], dtype=np.int64))
+        expected = reference.step([0, 4])
+        self.assert_same_positions(reference, env)
+        np.testing.assert_array_equal(actual[0], expected[0])
+        self.assertEqual(actual[1:], expected[1:])
+        self.assertEqual(env.np_random.bit_generator.state, reference.np_random.bit_generator.state)
+
     def test_native_rollouts_ignore_global_randomness_for_both_noise_sources(self) -> None:
         """Reproduce whole episodes with each noise source, target policy, and encoding.
 
@@ -559,6 +609,48 @@ class TestCaptureTargetSeeding(unittest.TestCase):
             self.assertEqual(native.step([0, 1])[1], [1.0, 1.0])
             wrapper.reset(seed=34)
             self.assertEqual(wrapper.step([0, 1]), (1.0, True, {"episode_limit": False}))
+
+    def test_single_cell_axes_have_finite_normalized_coordinates(self) -> None:
+        """Check vector observations on narrow boards with either axis fixed.
+
+        Returns:
+            None. A one-cell axis stays at zero while the other axis keeps
+            its usual scale, including the endpoint on a two-cell axis.
+        """
+        for grid in ((1, 2), (2, 1), (1, 1)):
+            with self.subTest(grid=grid), closing(
+                CaptureTarget(1, 2, grid, target_flick_prob=0.0)
+            ) as env, np.errstate(divide="raise", invalid="raise"):
+                initial, _ = env.reset(seed=1)
+                self.assertTrue(env.observation_space.contains(initial))
+                self.assertTrue(np.isfinite(initial).all())
+                obs = env.step([0, 3])[0]
+                expected = np.concatenate(
+                    (env.agent_positions, np.repeat(env.target_positions, 2, axis=0)),
+                    axis=1,
+                )
+                np.testing.assert_array_equal(obs, 2.0 * expected)
+
+    def test_debug_output_respects_target_flicker_in_both_encodings(self) -> None:
+        """Compare printed target coordinates with each agent's actual visibility.
+
+        Returns:
+            None. Hidden targets display the missing-coordinate marker in
+            both encodings and visible targets display the sampled position.
+        """
+        for one_hot, hidden in product((False, True), repeat=2):
+            with self.subTest(one_hot=one_hot, hidden=hidden), closing(
+                CaptureTarget(1, 2, (6, 6), obs_one_hot=one_hot, target_flick_prob=float(hidden))
+            ) as env:
+                env.reset(seed=39)
+                output = StringIO()
+                with redirect_stdout(output):
+                    obs = env.get_obs(debug=True)
+                location = "[-1 -1]" if hidden else "[5 3]"
+                report = " ".join(output.getvalue().split())
+                self.assertEqual(report.count("tgt_loc " + location), 2)
+                target = obs[:, obs.shape[1] // 2 :]
+                self.assertEqual(np.all(target == (0.0 if one_hot else -1.0)), hidden)
 
     def test_debug_step_reports_capture_before_target_movement(self) -> None:
         """Check diagnostics with and without a target action on the first step.

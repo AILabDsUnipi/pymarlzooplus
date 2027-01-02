@@ -274,6 +274,24 @@ class TestSearchPreflight(unittest.TestCase):
             ),
             (
                 {
+                    "--config": "qmix",
+                    "--env-config": "capturetarget",
+                    "env_args.key": "CaptureTarget-6x6-1t-2a-v0",
+                },
+                "env_args.tgt_trans_noise",
+                [0.1, 1.1],
+            ),
+            (
+                {
+                    "--config": "qmix",
+                    "--env-config": "boxpushing",
+                    "env_args.key": "BoxPushing-6x6-2a-v0",
+                },
+                "env_args.random_init",
+                [False, 1],
+            ),
+            (
+                {
                     "--config": "updet",
                     "--env-config": "boxpushing",
                     "env_args.key": "BoxPushing-6x6-2a-v0",

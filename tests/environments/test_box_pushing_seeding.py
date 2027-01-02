@@ -104,6 +104,49 @@ class TestBoxPushingSeeding(unittest.TestCase):
         self.assertTrue(environment.observation_space.contains(observation))
         self.assertEqual(observation.shape[1], environment.obs_size[0])
 
+    def test_random_init_requires_an_explicit_boolean(self) -> None:
+        """Check initialization mode before the first agent layout is sampled.
+
+        Returns:
+            None. A truthy string such as "False" cannot select random starts.
+        """
+        for value in (1, 0, "False", None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "random_init"):
+                BoxPushing(2, (6, 6), random_init=value)
+
+    def test_invalid_joint_action_leaves_board_and_budget_unchanged(self) -> None:
+        """Reject a bad second action before applying a valid first move.
+
+        Returns:
+            None. Neither movement mode spends a step or changes agents,
+            boxes or push state. A corrected move still gets the full budget.
+        """
+        for simultaneous in (False, True):
+            env = BoxPushing(
+                2,
+                (6, 6),
+                random_init=False,
+                terminate_step=2,
+                simultaneous_moves=simultaneous,
+            )
+            self.addCleanup(env.close)
+            env.reset(seed=39)
+            before = agent_layout(env)
+            boxes = [(box.xcoord, box.ycoord) for box in env.boxes]
+            for invalid in ([0], [0, 3, 1], [-1, 3], [0, 4], [0, 0.5], [0, False], [0, "1"]):
+                with self.subTest(simultaneous=simultaneous, actions=invalid):
+                    with self.assertRaises(ValueError):
+                        env.step(invalid)
+                    self.assertEqual(env.count_step, 0)
+                    self.assertEqual(agent_layout(env), before)
+                    self.assertEqual([agent.cur_action for agent in env.agents], [None, None])
+                    self.assertEqual([(box.xcoord, box.ycoord) for box in env.boxes], boxes)
+                    self.assertFalse(env.pushing_big_box)
+            outcome = env.step(np.array([[0], [3]], dtype=np.int64))
+            self.assertEqual(outcome[3], [False, False])
+            self.assertNotEqual(agent_layout(env), before)
+            self.assertEqual(env.step([3, 3])[3], [True, True])
+
     def test_constructor_respects_configured_grid_width(self) -> None:
         """Check the default seed before reset on narrow, original, and wider boards.
 

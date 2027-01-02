@@ -18,6 +18,7 @@ from pymarlzooplus.utils.environments.task_settings import (
     mpe_has_opposing_roles,
     mpe_scenario,
     mpe_scenario_options,
+    validate_capture_probabilities,
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
@@ -2062,7 +2063,7 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
         AssertionError: A component setting, return parameter or collection schedule is invalid.
         AttributeError: A required configuration field is missing.
         ValueError: An optimizer setting, gradient clipping setting, PPO epoch count,
-            device flag, CNN setting, Gymma setting, update schedule, run mode, recording,
+            device flag, CNN setting, environment setting, update schedule, run mode, recording,
             checkpoint request or W&B resume is invalid.
     """
     # Grid search and training validate the same keys before opening environments.
@@ -2106,11 +2107,27 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.env_args["rware_request_replacement"],
         )
     elif args.env == "capturetarget":
-        for field in ("avoid_initial_capture", "tgt_wrapped_distance", "tgt_avoid_all_agents"):
+        validate_capture_probabilities(
+            args.env_args["target_flick_prob"],
+            args.env_args["agent_trans_noise"],
+            args.env_args["tgt_trans_noise"],
+        )
+        for field in (
+            "obs_one_hot",
+            "tgt_avoid_agent",
+            "avoid_initial_capture",
+            "tgt_wrapped_distance",
+            "tgt_avoid_all_agents",
+        ):
             if type(args.env_args[field]) is not bool:
                 raise ValueError(f"env_args.{field} must be a boolean")
     elif args.env == "boxpushing":
-        for field in ("observe_initial_cell", "avoid_initial_overlap", "simultaneous_moves"):
+        for field in (
+            "random_init",
+            "observe_initial_cell",
+            "avoid_initial_overlap",
+            "simultaneous_moves",
+        ):
             if type(args.env_args[field]) is not bool:
                 raise ValueError(f"env_args.{field} must be a boolean")
     elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:
