@@ -17,19 +17,28 @@ class Scenario(BaseScenario):
     Args:
         mpe_world_comm_food_proximity: Give prey a higher score nearer food.
             The original distance term increases with distance.
+        mpe_world_comm_avoid_positive_start: Redraw positive combined scores at reset.
     """
 
-    def __init__(self, *, mpe_world_comm_food_proximity: bool = False) -> None:
-        """Set the distance coefficient independently for this scenario.
+    def __init__(
+        self,
+        *,
+        mpe_world_comm_food_proximity: bool = False,
+        mpe_world_comm_avoid_positive_start: bool = False,
+    ) -> None:
+        """Select the food distance coefficient and the starting layout rule.
 
         Args:
             mpe_world_comm_food_proximity: Subtract the nearest food distance
                 term when True. False preserves the historical positive sign.
+            mpe_world_comm_avoid_positive_start: Require a nonpositive combined
+                score across both roles using the selected food term at reset.
 
         Returns:
             None. The chosen rule applies to every prey agent across resets.
         """
         self.food_distance_weight: float = -0.05 if mpe_world_comm_food_proximity else 0.05
+        self.avoid_positive_start: bool = mpe_world_comm_avoid_positive_start
 
     def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -37,6 +46,9 @@ class Scenario(BaseScenario):
 
         Returns:
             World: Initialized world with scenario-specific agents and landmarks.
+
+        Raises:
+            RuntimeError: No eligible starting layout was found within the draw limit.
         """
         world = World()
         # set any world properties first
@@ -126,15 +138,34 @@ class Scenario(BaseScenario):
         return boundary_list
 
     def reset_world(self, world: World) -> None:
-        """Initialize episode positions, velocities, communications, colors, and role-specific
-        goals for this scenario.
+        """Draw a SimpleWorldComm layout under the selected start rule.
 
         Args:
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            world: Existing particles and their seeded random stream.
 
         Returns:
-            None: Resets positions, velocities, goals, and communications in the existing world.
+            None. The default keeps every layout. The opt-in rejects a positive
+            sum of agent rewards before any controls or physics are applied.
+
+        Raises:
+            RuntimeError: All 64 draws already score above zero.
+        """
+        self._reset_scored_layout(
+            world,
+            self._draw_layout,
+            name="SimpleWorldComm",
+            avoid_positive_start=self.avoid_positive_start,
+        )
+
+    @staticmethod
+    def _draw_layout(world: World) -> None:
+        """Sample one complete SimpleWorldComm layout in the original order.
+
+        Args:
+            world: Particle world whose random stream advances by one layout.
+
+        Returns:
+            None. Reset positions, velocities and messages in place.
         """
         # random properties for agents
         for i, agent in enumerate(world.agents):

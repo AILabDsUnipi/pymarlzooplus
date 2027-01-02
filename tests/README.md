@@ -1122,6 +1122,25 @@ Checkpoint evaluation and recording remain available without this flag.
 `test_simulator_dynamics` checks the sum and mean against the native agent
 rewards through the direct environment API on all six opposing-role tasks.
 
+Five independent start filters reject a layout only when its built-in team
+score is strictly positive before the first action. All default to false.
+The tests compare the accepted positions and random stream with successive
+unfiltered resets. Each retry draws the entire layout. After 64 unsuccessful
+draws, reset raises an error. Keep these options fixed when resuming training.
+
+| Gymma option under `env_args` | Score checked at reset |
+| --- | --- |
+| `mpe_double_spread_avoid_positive_start` | Occupancy count, including the unique-agent rule |
+| `mpe_climbing_spread_avoid_positive_start` | Both payoffs with the selected radius and priority |
+| `mpe_simple_adversary_avoid_positive_start` | Combined distance rewards |
+| `mpe_simple_tag_avoid_positive_start` | Combined contact rewards and boundary penalties |
+| `mpe_world_comm_avoid_positive_start` | Combined payoffs including the selected food term |
+
+These checks use the same sign for both reductions. SimpleTag and SimpleWorldComm
+can change on the first step even without movement commands because contacts
+exert forces. The filters never simulate a step or suppress its reward.
+The three opposing-role tasks still require consent for combined training.
+
 `mpe:SparsePredatorPrey-v0` ends on the first step with at least two
 predators in capture range. Seed 568 and four idle actions give native
 rewards of `[1, 1, 0, -20]` and terminate all four agents. Tests check the
@@ -1129,6 +1148,10 @@ strict 0.225 cutoff, a capture on the final allowed step and a timeout
 without capture. Only the timeout permits bootstrapping. SimpleTag and
 standalone `make_env("sparse_predator_prey")` calls retain their original
 behavior. An explicit `done_callback` still takes precedence.
+
+With `env_args.mpe_sparse_predator_prey_avoid_initial_capture=True`, resets
+reject an existing capture even when the prey's penalty makes the combined
+reward negative. This switch is separate from the cooperative task's option.
 
 `mpe:CooperativePredatorPrey-v0` keeps the same capture rule and assigns
 the prey a deterministic escape policy. Seed 76257 and three idle actions
@@ -1219,6 +1242,12 @@ smaller group. Tests compare all 256 four-agent contact patterns against
 exhaustive assignments and exercise both Gymma reductions on every registered
 team size. With seed 798 and four idle agents, just one reaches both landmarks.
 The first Gymma reward changes from 1 to 0 when unique counting is enabled.
+
+The start filters use those same scoring rules. At seed 171, four-agent
+DoubleSpread skips two layouts by default or one with unique counting when
+filtering is enabled. ClimbingSpread seed 1212 stays valid at a team score
+of zero but needs a redraw with shared priority. Tests cover every registered
+team size and goals earned on the first move in both tasks.
 
 Gymma uses DoubleSpread's occupancy count once under both `sum` and `mean`.
 The tests hold one agent at each landmark and vary the number of agents away
@@ -1376,6 +1405,12 @@ and target movement noise use the environment's own generator, alongside initial
 positions, target decisions, observation flicker, and backend action sampling.
 `reset(seed=n)` and `seed(n); reset()` restart that stream. Unseeded resets continue
 it, and `seed(None)` reports the stored seed without rewinding or consuming a draw.
+
+With `env_args.avoid_initial_capture=True`, Capture Target redraws both
+agents and the target when all three already share a cell. It consumes
+observation flicker on rejected layouts so seed 935 matches the second
+unfiltered reset in either encoding. Seed 14 keeps one agent on target.
+The default keeps all starts. The first move can still win the game.
 
 The regressions check both noise sources separately and together, both observation
 encodings, random and evasive target policies, interleaved environments, unrelated

@@ -246,6 +246,25 @@ class TestSearchPreflight(unittest.TestCase):
             ),
             ({"--config": "qmix"}, "env_args.msg_bits", [0, 1]),
             (
+                {
+                    "--config": "qmix",
+                    "--env-config": "capturetarget",
+                    "env_args.key": "CaptureTarget-6x6-1t-2a-v0",
+                },
+                "env_args.avoid_initial_capture",
+                [True, 1],
+            ),
+            (
+                {"--config": "qmix", "env_args.mpe_double_spread_avoid_positive_start": True},
+                "env_args.key",
+                ["mpe:DoubleSpread-2ag-v0", "mpe:ClimbingSpread-v0"],
+            ),
+            (
+                {"--config": "updet", "env_args.key": "mpe:ClimbingSpread-v0"},
+                "env_args.mpe_climbing_spread_avoid_positive_start",
+                [True, 0],
+            ),
+            (
                 {"--config": "qmix", "env_args.key": "mpe:MultiSpeakerListener-v0"},
                 "env_args.mpe_multi_speaker_listener_linear_cutoff",
                 [True, 1],
@@ -601,8 +620,19 @@ class TestSearchPreflight(unittest.TestCase):
             count and loading rules. All MPE corrections are opt-in. Other
             presets receive only their own options.
         """
+        reset_fields = (
+            "mpe_double_spread_avoid_positive_start",
+            "mpe_climbing_spread_avoid_positive_start",
+            "mpe_simple_adversary_avoid_positive_start",
+            "mpe_simple_tag_avoid_positive_start",
+            "mpe_world_comm_avoid_positive_start",
+            "mpe_sparse_predator_prey_avoid_initial_capture",
+        )
         for selectors in ([], ["--env-config=gymma"]):
             settings = search.load_presets(["--config=qmix", *selectors])
+            for field in reset_fields:
+                self.assertIs(settings["env_args"][field], False)
+            self.assertNotIn("avoid_initial_capture", settings["env_args"])
             self.assertEqual(settings["env_args"]["reward_scalarisation"], "sum")
             self.assertIs(settings["env_args"]["mpe_spread_exclude_self_collisions"], False)
             self.assertIs(settings["env_args"]["mpe_world_comm_food_proximity"], False)
@@ -621,6 +651,11 @@ class TestSearchPreflight(unittest.TestCase):
             self.assertEqual(settings["env_args"]["lbf_v3_loading"], "native")
             self.assertEqual(settings["env_args"]["rware_request_replacement"], "off_goal")
         other = search.load_presets(["--config=qmix", "--env-config=pettingzoo"])
+        capture = search.load_presets(["--config=qmix", "--env-config=capturetarget"])
+        self.assertIs(capture["env_args"]["avoid_initial_capture"], False)
+        for field in reset_fields:
+            self.assertNotIn(field, other["env_args"])
+            self.assertNotIn(field, capture["env_args"])
         self.assertNotIn("reward_scalarisation", other["env_args"])
         self.assertNotIn("mpe_spread_exclude_self_collisions", other["env_args"])
         self.assertNotIn("mpe_world_comm_food_proximity", other["env_args"])

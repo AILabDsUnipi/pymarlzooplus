@@ -12,7 +12,23 @@ if TYPE_CHECKING:
 
 
 class Scenario(BaseScenario):
-    """Good agents reach a hidden goal landmark while an adversary tries to infer it."""
+    """Good agents reach a hidden goal landmark while an adversary tries to infer it.
+
+    Args:
+        mpe_simple_adversary_avoid_positive_start: Redraw positive combined scores at reset.
+    """
+
+    def __init__(self, *, mpe_simple_adversary_avoid_positive_start: bool = False) -> None:
+        """Select the starting layout rule for this scenario instance.
+
+        Args:
+            mpe_simple_adversary_avoid_positive_start: Require a nonpositive sum of
+                the two roles' payoffs before the first action.
+
+        Returns:
+            None. The default accepts every original layout.
+        """
+        self.avoid_positive_start: bool = mpe_simple_adversary_avoid_positive_start
 
     def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -20,6 +36,9 @@ class Scenario(BaseScenario):
 
         Returns:
             World: Initialized world with scenario-specific agents and landmarks.
+
+        Raises:
+            RuntimeError: No eligible starting layout was found within the draw limit.
         """
         world = World()
         # set any world properties first
@@ -48,15 +67,34 @@ class Scenario(BaseScenario):
         return world
 
     def reset_world(self, world: World) -> None:
-        """Initialize episode positions, velocities, communications, colors, and role-specific
-        goals for this scenario.
+        """Draw a SimpleAdversary layout under the selected start rule.
 
         Args:
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            world: Existing particles and their seeded random stream.
 
         Returns:
-            None: Resets positions, velocities, goals, and communications in the existing world.
+            None. The default keeps every layout. The opt-in rejects a positive
+            sum of agent rewards before any controls or physics are applied.
+
+        Raises:
+            RuntimeError: All 64 draws already score above zero.
+        """
+        self._reset_scored_layout(
+            world,
+            self._draw_layout,
+            name="SimpleAdversary",
+            avoid_positive_start=self.avoid_positive_start,
+        )
+
+    @staticmethod
+    def _draw_layout(world: World) -> None:
+        """Sample one complete SimpleAdversary layout in the original order.
+
+        Args:
+            world: Particle world whose random stream advances by one layout.
+
+        Returns:
+            None. Reset positions, velocities and messages in place.
         """
         # random properties for agents
         world.agents[0].color = np.array([0.85, 0.35, 0.35])

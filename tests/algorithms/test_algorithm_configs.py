@@ -734,6 +734,39 @@ class TestAlgorithmConfigs(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, field):
                             validate_algorithm_config(args)
 
+    def test_start_filters_require_matching_tasks_and_training_consent(self) -> None:
+        """Validate reset filters before any simulator or worker is created.
+
+        Returns:
+            None. Each opt-in is a strict boolean. Filtering a combined
+            reward does not authorize training agents with opposing roles.
+        """
+        args = configured_args("qmix", env="gymma", batch_size_run=1)
+        for key, field, opposing in (
+            ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_avoid_positive_start", False),
+            ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_avoid_positive_start", False),
+            ("mpe:SimpleAdversary-v0", "mpe_simple_adversary_avoid_positive_start", True),
+            ("mpe:SimpleTag-v0", "mpe_simple_tag_avoid_positive_start", True),
+            ("mpe:SimpleWorldComm-v0", "mpe_world_comm_avoid_positive_start", True),
+            ("mpe:SparsePredatorPrey-v0", "mpe_sparse_predator_prey_avoid_initial_capture", True),
+        ):
+            with self.subTest(key=key), mock.patch.dict(args.env_args, key=key):
+                self.assertIs(args.env_args[field], False)
+                args.env_args[field] = True
+                args.allow_mpe_combined_reward = False
+                if opposing:
+                    with self.assertRaisesRegex(ValueError, "allow_mpe_combined_reward=True"):
+                        validate_algorithm_config(args)
+                    args.allow_mpe_combined_reward = True
+                validate_algorithm_config(args)
+                with mock.patch.dict(args.env_args, scenario_name="simple_reference"):
+                    with self.assertRaisesRegex(ValueError, field):
+                        validate_algorithm_config(args)
+                for invalid in (0, 1, None, "False"):
+                    args.env_args[field] = invalid
+                    with self.assertRaisesRegex(ValueError, field):
+                        validate_algorithm_config(args)
+
     def test_updet_landmark_ids_are_specific_to_climbing_spread(self) -> None:
         """Validate landmark identities independently of both reward options.
 

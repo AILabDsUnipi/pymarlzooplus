@@ -22,7 +22,24 @@ class Scenario(BaseScenario):
     The registered SparsePredatorPrey task ends on capture. Its capture
     distance exceeds the physical collision radius. Rewards and benchmark
     counts use the same distance as termination.
+
+    Args:
+        mpe_sparse_predator_prey_avoid_initial_capture: Redraw captured starts.
     """
+
+    _scenario_name: str = "SparsePredatorPrey"
+
+    def __init__(self, *, mpe_sparse_predator_prey_avoid_initial_capture: bool = False) -> None:
+        """Set the initial capture rule independently of episode termination.
+
+        Args:
+            mpe_sparse_predator_prey_avoid_initial_capture: Reject layouts with
+                at least two predators already in range of the prey.
+
+        Returns:
+            None. The default retains every original draw.
+        """
+        self.avoid_initial_capture: bool = mpe_sparse_predator_prey_avoid_initial_capture
 
     def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -30,6 +47,9 @@ class Scenario(BaseScenario):
 
         Returns:
             World: Initialized world with scenario-specific agents and landmarks.
+
+        Raises:
+            RuntimeError: No uncaptured starting layout was found within the draw limit.
         """
         world = World()
         # set any world properties first
@@ -61,15 +81,35 @@ class Scenario(BaseScenario):
         return world
 
     def reset_world(self, world: World) -> None:
-        """Initialize episode positions, velocities, communications, colors, and role-specific
-        goals for this scenario.
+        """Apply the shared capture test before either predator task starts.
 
         Args:
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            world: Three predators and their scripted or policy-controlled prey.
 
         Returns:
-            None: Resets positions, velocities, goals, and communications in the existing world.
+            None. When enabled, accept the first layout with at most one
+            predator in range. A capture on the first move still counts.
+
+        Raises:
+            RuntimeError: All 64 draws already satisfy the capture rule.
+        """
+        # A capture is a win for the predators even when the policy controls
+        # the prey and the combined reward includes its larger negative payoff.
+        for _ in range(64):
+            self._draw_layout(world)
+            if not self.avoid_initial_capture or not self.is_prey_caught(world.agents[0], world):
+                return
+        raise RuntimeError(f"{self._scenario_name} drew 64 layouts already in capture range")
+
+    @staticmethod
+    def _draw_layout(world: World) -> None:
+        """Draw positions for every particle without changing its controller.
+
+        Args:
+            world: Particle world with its own random stream.
+
+        Returns:
+            None. Reset colors, positions, velocities and communications in place.
         """
         # random properties for agents
         for i, agent in enumerate(world.agents):

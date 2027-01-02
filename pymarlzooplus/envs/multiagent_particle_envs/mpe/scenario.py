@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     from numpy import ndarray
@@ -38,6 +38,45 @@ class BaseScenario(object):
             None: Resets positions, velocities, goals, and communications in the existing world.
         """
         raise NotImplementedError()
+
+    def _reset_scored_layout(
+        self,
+        world: World,
+        draw: Callable[[World], None],
+        *,
+        name: str,
+        avoid_positive_start: bool,
+        global_reward: Optional[Callable[[World], float]] = None,
+    ) -> None:
+        """Draw complete layouts until the selected starting score is admissible.
+
+        Args:
+            world: Scenario state and random stream owned by this environment.
+            draw: Reset all positions and assignments in the native draw order.
+            name: Task name to include if no acceptable layout is found.
+            avoid_positive_start: False accepts the first layout without scoring.
+            global_reward: Direct team score for tasks with a shared objective.
+                Otherwise sum the built-in payoffs of all policy agents.
+
+        Returns:
+            None. Keep zero and negative starts without advancing the simulation.
+
+        Raises:
+            RuntimeError: All 64 draws already have positive team scores.
+        """
+        for _ in range(64):
+            draw(world)
+            if not avoid_positive_start:
+                return
+            # Sum and mean have the same sign. A single positive payoff can
+            # be offset by another agent's penalty, including in ClimbingSpread.
+            if global_reward is None:
+                score = sum(self.reward(agent, world) for agent in world.policy_agents)
+            else:
+                score = global_reward(world)
+            if score <= 0:
+                return
+        raise RuntimeError(f"{name} drew 64 layouts with positive starting scores")
 
     def reward(self, agent: Agent, world: World) -> float:
         """Score one agent in the current world.

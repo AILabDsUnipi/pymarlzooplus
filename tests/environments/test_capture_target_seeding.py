@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import unittest
+from contextlib import closing
 from typing import List, Tuple
+from unittest.mock import patch
 
 import numpy as np
 
@@ -336,6 +338,71 @@ class TestCaptureTargetSeeding(unittest.TestCase):
                                 break
                         self.assertTrue(actual[1])
                         self.assertTrue(np.isfinite(first.get_state()).all())
+
+    def test_capture_filter_replays_full_layout_and_flicker_draws(self) -> None:
+        """Check valid and rejected layouts under both observation encodings.
+
+        Returns:
+            None. A shared capture skips a full reset, including visibility
+            draws. A single agent on the target leaves the original stream intact.
+        """
+        for one_hot in (False, True):
+            original = self.make_environment(one_hot=one_hot)
+            with self.subTest(one_hot=one_hot), closing(
+                CaptureTarget(1, 2, (6, 6), obs_one_hot=one_hot, avoid_initial_capture=True)
+            ) as filtered:
+                for seed in (935, None, 14):
+                    expected, _ = original.reset(seed=seed)
+                    if seed == 935:
+                        self.assertTrue(original.target_captured())
+                        expected, _ = original.reset()
+                    if seed == 14:
+                        on_target = original.agent_positions == original.target_positions[0]
+                        self.assertEqual(np.count_nonzero(on_target.all(axis=1)), 1)
+                    actual, _ = filtered.reset(seed=seed)
+                    self.assertFalse(filtered.target_captured())
+                    np.testing.assert_array_equal(actual, expected)
+                    np.testing.assert_array_equal(
+                        filtered.agent_positions,
+                        original.agent_positions,
+                    )
+                    np.testing.assert_array_equal(
+                        filtered.target_positions,
+                        original.target_positions,
+                    )
+                    self.assertEqual(
+                        filtered.np_random.bit_generator.state,
+                        original.np_random.bit_generator.state,
+                    )
+
+    def test_capture_filter_allows_first_move_and_limits_retries(self) -> None:
+        """Exercise the registered wrapper, including a failed reset and recovery.
+
+        Returns:
+            None. Invalid flags and repeated captures fail clearly. Both agents
+            can still reach the target on the first step of a one-step episode.
+        """
+        with self.assertRaisesRegex(ValueError, "avoid_initial_capture"):
+            CaptureTarget(1, 2, (6, 6), avoid_initial_capture=1)
+        with closing(
+            _CaptureTargetWrapper(
+                key="CaptureTarget-6x6-1t-2a-v0",
+                time_limit=1,
+                agent_trans_noise=0.0,
+                avoid_initial_capture=True,
+            )
+        ) as wrapper:
+            native = wrapper.original_env.unwrapped
+            wrapper.reset(seed=935)
+            self.assertFalse(native.target_captured())
+            positions = [np.zeros(2, dtype=int) for _ in range(64 * 3)]
+            with patch.object(native, "rand_position", side_effect=positions) as draw:
+                with self.assertRaisesRegex(RuntimeError, "CaptureTarget.*64"):
+                    wrapper.reset()
+                self.assertEqual(draw.call_count, len(positions))
+            wrapper.reset(seed=34)
+            self.assertFalse(native.target_captured())
+            self.assertEqual(wrapper.step([0, 1]), (2.0, True, {"episode_limit": False}))
 
     def test_wrapper_preserves_capture_and_time_limit_semantics(self) -> None:
         """Exercise actual capture and a truncation on the same one-step budget boundary.

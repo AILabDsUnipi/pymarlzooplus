@@ -18,19 +18,28 @@ class Scenario(BaseScenario):
     Args:
         mpe_double_spread_unique_agents: Assign each agent to at most one
             landmark it overlaps. By default both contacts count.
+        mpe_double_spread_avoid_positive_start: Require a zero initial occupancy score.
     """
 
-    def __init__(self, *, mpe_double_spread_unique_agents: bool = False) -> None:
-        """Set the occupancy rule for this scenario's rewards and benchmark.
+    def __init__(
+        self,
+        *,
+        mpe_double_spread_unique_agents: bool = False,
+        mpe_double_spread_avoid_positive_start: bool = False,
+    ) -> None:
+        """Select independent occupancy and starting layout rules.
 
         Args:
             mpe_double_spread_unique_agents: Maximize the smaller group
                 without assigning the same agent to both landmarks.
+            mpe_double_spread_avoid_positive_start: Redraw a layout only if it
+                already earns points under the selected occupancy rule.
 
         Returns:
             None. Other scenarios and the world's physics are unaffected.
         """
         self.unique_agents: bool = mpe_double_spread_unique_agents
+        self.avoid_positive_start: bool = mpe_double_spread_avoid_positive_start
         self.landmark_colors = None
         self.colors = None
         self.cooperative = True
@@ -44,6 +53,9 @@ class Scenario(BaseScenario):
 
         Returns:
             World: Initialized world with scenario-specific agents and landmarks.
+
+        Raises:
+            RuntimeError: No eligible starting layout was found within the draw limit.
         """
         world = World()
         # set any world properties first
@@ -79,15 +91,35 @@ class Scenario(BaseScenario):
         return world
 
     def reset_world(self, world: World) -> None:
-        """Initialize episode positions, velocities, communications, colors, and role-specific
-        goals for this scenario.
+        """Draw a DoubleSpread layout under the selected start rule.
 
         Args:
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            world: Existing particles and their seeded random stream.
 
         Returns:
-            None: Resets positions, velocities, goals, and communications in the existing world.
+            None. The default keeps every layout. The opt-in rejects a positive
+            occupancy count before any controls or physics are applied.
+
+        Raises:
+            RuntimeError: All 64 draws already score above zero.
+        """
+        self._reset_scored_layout(
+            world,
+            self._draw_layout,
+            name="DoubleSpread",
+            avoid_positive_start=self.avoid_positive_start,
+            global_reward=self.global_reward,
+        )
+
+    @staticmethod
+    def _draw_layout(world: World) -> None:
+        """Sample one complete DoubleSpread layout in the original order.
+
+        Args:
+            world: Particle world whose random stream advances by one layout.
+
+        Returns:
+            None. Reset positions, velocities and messages in place.
         """
         # set random initial states
         for agent in world.agents:

@@ -64,6 +64,20 @@ env_args:
   # two or more predators are within 0.225 of the prey. The first valid draw
   # is kept, including a single contact. False preserves the original seeds.
   mpe_predator_prey_avoid_initial_capture: False
+  # Only redraw complete layouts with a positive built-in team score at
+  # reset. Zero and negative starts are valid. The selected scoring rules
+  # apply before physics or actions, including the first move.
+  mpe_double_spread_avoid_positive_start: False  # Use the selected occupancy count.
+  mpe_climbing_spread_avoid_positive_start: False  # Sum both agents' payoffs.
+  # These three use the sum across both roles. Training still requires
+  # allow_mpe_combined_reward=True. Contacts can change on the first step
+  # even when agents choose no movement.
+  mpe_simple_adversary_avoid_positive_start: False  # Include distance shaping.
+  mpe_simple_tag_avoid_positive_start: False  # Include captures and boundary costs.
+  mpe_world_comm_avoid_positive_start: False  # Include food and both roles' costs.
+  # SparsePredatorPrey only. Reject starts with two or more predators in
+  # capture range even though the prey's penalty makes the team score negative.
+  mpe_sparse_predator_prey_avoid_initial_capture: False
   # RWARE v1/v2 only. Zero keeps the original five actions. A positive integer
   # sends that many bits alongside the physical command on every step. Nearby
   # robots see them in their next vector or dictionary observation. Meanings
@@ -221,6 +235,10 @@ t_max: 10000000
 #   env_args.key=mpe:ClimbingSpread-v0 env_args.mpe_climbing_spread_require_overlap=True
 #   env_args.key=mpe:ClimbingSpread-v0 env_args.mpe_climbing_spread_prefer_shared=True
 #   env_args.key=mpe:DoubleSpread-4ag-v0 env_args.mpe_double_spread_unique_agents=True
+#   env_args.key=mpe:DoubleSpread-4ag-v0 env_args.mpe_double_spread_avoid_positive_start=True
+#   env_args.key=mpe:ClimbingSpread-v0 env_args.mpe_climbing_spread_avoid_positive_start=True
+#   env_args.key=mpe:SimpleTag-v0 env_args.mpe_simple_tag_avoid_positive_start=True \
+#     allow_mpe_combined_reward=True
 # For a new UPDeT model with separate landmark embeddings and the original reward
 #   python -m pymarlzooplus.main --config=updet --env-config=gymma with \
 #     env_args.key=mpe:ClimbingSpread-v0 climbing_spread_landmark_ids=True

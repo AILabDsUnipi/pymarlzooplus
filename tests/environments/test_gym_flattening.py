@@ -336,6 +336,15 @@ class TestGymFlattening(unittest.TestCase):
             self.assertNotIn("mpe_climbing_spread_prefer_shared", make.call_args.kwargs)
             self.assertNotIn("mpe_double_spread_unique_agents", make.call_args.kwargs)
             self.assertNotIn("mpe_predator_prey_avoid_initial_capture", make.call_args.kwargs)
+            for field in (
+                "mpe_double_spread_avoid_positive_start",
+                "mpe_climbing_spread_avoid_positive_start",
+                "mpe_simple_adversary_avoid_positive_start",
+                "mpe_simple_tag_avoid_positive_start",
+                "mpe_world_comm_avoid_positive_start",
+                "mpe_sparse_predator_prey_avoid_initial_capture",
+            ):
+                self.assertNotIn(field, make.call_args.kwargs)
             self.assertNotIn("msg_bits", make.call_args.kwargs)
             self.assertNotIn("lbf_action_mask", make.call_args.kwargs)
             self.assertNotIn("lbf_food_placement", make.call_args.kwargs)

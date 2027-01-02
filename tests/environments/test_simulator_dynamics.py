@@ -218,6 +218,157 @@ class TestParticleActions(unittest.TestCase):
                     self.assertEqual(info["n"], [expected] * 4, layout)
                     self.assertEqual(rewards, [4 * expected] * 4, layout)
 
+    def test_particle_start_filters_keep_the_first_eligible_draw(self) -> None:
+        """Check whole-layout rejection against successive native resets.
+
+        Returns:
+            None. Zero and negative team scores are retained, even if one
+            ClimbingSpread agent has a positive payoff. Both the accepted
+            observations and the subsequent random stream match the original.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        double = "mpe_double_spread_avoid_positive_start"
+        climb = "mpe_climbing_spread_avoid_positive_start"
+        sparse = "mpe_sparse_predator_prey_avoid_initial_capture"
+        four = {"world_options": {"N": 4}}
+        unique = {**four, "mpe_double_spread_unique_agents": True}
+        shared = {"mpe_climbing_spread_prefer_shared": True}
+        overlap = {"mpe_climbing_spread_require_overlap": True}
+        food = {"mpe_world_comm_food_proximity": True}
+        world_comm = "mpe_world_comm_avoid_positive_start"
+        for name, flag, options, seed, skips in (
+            ("simple_doublespread", double, four, 171, 2),
+            ("simple_doublespread", double, unique, 171, 1),
+            ("simple_doublespread", double, four, 798, 1),
+            ("simple_doublespread", double, unique, 798, 0),
+            ("climbing_spread", climb, {}, 671, 1),
+            ("climbing_spread", climb, overlap, 671, 0),
+            ("climbing_spread", climb, {}, 1212, 0),
+            ("climbing_spread", climb, shared, 1212, 1),
+            ("climbing_spread", climb, {}, 2818, 0),
+            ("climbing_spread", climb, {}, 1936, 1),
+            ("simple_adversary", "mpe_simple_adversary_avoid_positive_start", {}, 9, 1),
+            ("simple_tag", "mpe_simple_tag_avoid_positive_start", {}, 26, 1),
+            ("simple_world_comm", world_comm, {}, 55, 1),
+            ("simple_world_comm", world_comm, {}, 88, 1),
+            ("simple_world_comm", world_comm, food, 88, 0),
+            ("sparse_predator_prey", sparse, {}, 15743, 2),
+        ):
+            with self.subTest(name=name, seed=seed, options=options), closing(
+                make_env(name, **options)
+            ) as original, closing(make_env(name, **options, **{flag: True})) as filtered:
+                expected, _ = original.reset(seed=seed)
+                for _ in range(skips):
+                    expected, _ = original.reset()
+                actual, _ = filtered.reset(seed=seed)
+                for got, want in zip(actual, expected):
+                    np.testing.assert_array_equal(got, want)
+                for got, want in zip(filtered.world.entities, original.world.entities):
+                    np.testing.assert_array_equal(got.state.p_pos, want.state.p_pos)
+                self.assertEqual(
+                    pickle.dumps(filtered.world.np_random),
+                    pickle.dumps(original.world.np_random),
+                )
+
+    def test_gymma_redraws_scoring_starts_for_all_spread_teams(self) -> None:
+        """Check every registration at a seed that earns points for standing still.
+
+        Returns:
+            None. Both reductions keep the default score without the option.
+            Filtered starts have a nonpositive idle score and reproduce on reseed.
+        """
+        double = "mpe_double_spread_avoid_positive_start"
+        climb = "mpe_climbing_spread_avoid_positive_start"
+        for name, flag, seed in (
+            ("DoubleSpread-2ag", double, 730),
+            ("DoubleSpread-4ag", double, 171),
+            ("DoubleSpread-6ag", double, 83),
+            ("DoubleSpread-8ag", double, 40),
+            ("DoubleSpread-10ag", double, 1140),
+            ("ClimbingSpread", climb, 671),
+        ):
+            key = f"mpe:{name}-v0"
+            for mode in ("sum", "mean"):
+                with self.subTest(key=key, mode=mode), closing(
+                    _GymmaWrapper(key, seed=seed, reward_scalarisation=mode)
+                ) as original, closing(
+                    _GymmaWrapper(key, seed=seed, reward_scalarisation=mode, **{flag: True})
+                ) as filtered:
+                    original.reset()
+                    start, _ = filtered.reset()
+                    idle = [0] * original.n_agents
+                    self.assertGreater(original.step(idle)[0], 0)
+                    self.assertLessEqual(filtered.step(idle)[0], 0)
+                    np.testing.assert_array_equal(filtered.reset(seed=seed)[0], start)
+
+    def test_spread_filters_keep_points_earned_on_the_first_move(self) -> None:
+        """Allow immediate occupancy including an overridden scenario.
+
+        Returns:
+            None. Starting at zero and moving onto the landmark still earns
+            the usual team reward at the time limit.
+        """
+        for key, options, seed, move, score in (
+            (
+                "mpe:DoubleSpread-4ag-v0",
+                {"mpe_double_spread_avoid_positive_start": True},
+                12,
+                [0, 0, 0, 3],
+                1,
+            ),
+            (
+                "mpe:SimpleSpread-3-v0",
+                {
+                    "scenario_name": "climbing_spread",
+                    "mpe_climbing_spread_avoid_positive_start": True,
+                },
+                65,
+                [1, 0],
+                10,
+            ),
+        ):
+            with self.subTest(key=key), closing(_GymmaWrapper(key, time_limit=1, **options)) as env:
+                env.reset(seed=seed)
+                self.assertEqual(env.step([0] * env.n_agents)[0], 0)
+                env.reset(seed=seed)
+                self.assertEqual(env.step(move), (score, True, {"episode_limit": True}))
+
+    def test_particle_start_filters_fail_after_64_rejected_layouts(self) -> None:
+        """Bound retries when a generator places every particle at the origin.
+
+        Returns:
+            None. Both occupancy rules and the sparse capture test reject
+            all 64 draws, report the task and permit the next seeded reset.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        for name, title, options in (
+            (
+                "simple_doublespread",
+                "DoubleSpread",
+                {"world_options": {"N": 2}, "mpe_double_spread_avoid_positive_start": True},
+            ),
+            (
+                "climbing_spread",
+                "ClimbingSpread",
+                {"mpe_climbing_spread_avoid_positive_start": True},
+            ),
+            (
+                "sparse_predator_prey",
+                "SparsePredatorPrey",
+                {"mpe_sparse_predator_prey_avoid_initial_capture": True},
+            ),
+        ):
+            with self.subTest(name=name), closing(make_env(name, **options)) as env:
+                with patch.object(env.world, "np_random") as rng:
+                    draws = 64 * len(env.world.entities)
+                    rng.uniform.side_effect = [np.zeros(2) for _ in range(draws)]
+                    with self.assertRaisesRegex(RuntimeError, f"{title}.*64"):
+                        env.reset()
+                    self.assertEqual(rng.uniform.call_count, draws)
+                env.reset(seed=0)
+
     def test_double_spread_unique_agents_changes_only_the_reward(self) -> None:
         """Exercise Gymma's registered teams and a seeded single-agent overlap.
 

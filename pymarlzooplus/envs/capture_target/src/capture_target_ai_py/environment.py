@@ -61,6 +61,7 @@ class CaptureTarget(gym.Env):
             observation noise. Defaults to ``0.0``.
         agent_trans_noise (float): Probability or magnitude of the configured transition or
             observation noise. Defaults to ``0.1``.
+        avoid_initial_capture: Redraw layouts in which all agents start on their target.
 
     Attributes:
         np_random (numpy.random.Generator): Owned stream for initial positions, movement
@@ -83,6 +84,7 @@ class CaptureTarget(gym.Env):
         tgt_avoid_agent: bool = True,
         tgt_trans_noise: float = 0.0,
         agent_trans_noise: float = 0.1,
+        avoid_initial_capture: bool = False,
     ) -> None:
         """Initialize the configured object state and dimensions.
 
@@ -107,13 +109,21 @@ class CaptureTarget(gym.Env):
                 observation noise. Defaults to ``0.0``.
             agent_trans_noise (float): Probability or magnitude of the configured transition or
                 observation noise. Defaults to ``0.1``.
+            avoid_initial_capture: True rejects starts that already satisfy
+                joint capture. False accepts the first draw.
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The initial capture setting is not a boolean.
         """
 
         # Establish resource ownership before task validation or allocation can fail.
         self.viewer: Optional[rendering.Viewer] = None
+        if type(avoid_initial_capture) is not bool:
+            raise ValueError("env_args.avoid_initial_capture must be a boolean")
+        self.avoid_initial_capture: bool = avoid_initial_capture
 
         # env generic settings
         self.n_target = n_target
@@ -215,6 +225,9 @@ class CaptureTarget(gym.Env):
 
         Returns:
             Tuple[ndarray, Dict[str, Any]]: Tuple containing ``obs``, ``{}`` in that order.
+
+        Raises:
+            RuntimeError: All 64 draws already satisfy the joint capture rule.
         """
 
         assert options is None
@@ -225,12 +238,18 @@ class CaptureTarget(gym.Env):
         self.step_n = 0
         self.visited = np.zeros(self.n_target)
 
-        # "game state" is really just the positions of all players and targets
-        self.target_positions = np.stack([self.rand_position() for _ in range(self.n_target)])
-        self.agent_positions = np.stack([self.rand_position() for _ in range(self.n_agent)])
-        assert self.target_positions.shape == (self.n_target, 2)
-
-        obs = self.get_obs(debug)
+        for _ in range(64):
+            self.target_positions = np.stack([self.rand_position() for _ in range(self.n_target)])
+            self.agent_positions = np.stack([self.rand_position() for _ in range(self.n_agent)])
+            assert self.target_positions.shape == (self.n_target, 2)
+            accepted = not self.avoid_initial_capture or not self.target_captured()
+            # Observation flicker shares the position stream. Consume it even on
+            # rejected draws to match consecutive unfiltered resets exactly.
+            obs = self.get_obs(debug and accepted)
+            if accepted:
+                break
+        else:
+            raise RuntimeError("CaptureTarget drew 64 layouts with the target already captured")
 
         if debug:
             self.render()

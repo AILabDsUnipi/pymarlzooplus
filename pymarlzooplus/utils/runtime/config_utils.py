@@ -2082,6 +2082,12 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.env_args["mpe_predator_prey_avoid_initial_capture"],
             prefer_shared=args.env_args["mpe_climbing_spread_prefer_shared"],
             avoid_initial_bonus=args.env_args["mpe_multi_speaker_listener_avoid_initial_bonus"],
+            double_start=args.env_args["mpe_double_spread_avoid_positive_start"],
+            climbing_start=args.env_args["mpe_climbing_spread_avoid_positive_start"],
+            adversary_start=args.env_args["mpe_simple_adversary_avoid_positive_start"],
+            tag_start=args.env_args["mpe_simple_tag_avoid_positive_start"],
+            world_comm_start=args.env_args["mpe_world_comm_avoid_positive_start"],
+            sparse_capture=args.env_args["mpe_sparse_predator_prey_avoid_initial_capture"],
         )
         validate_gymma_msg_bits(args.env_args["key"], args.env_args["msg_bits"], args.env_args)
         validate_lbf_action_mask(args.env_args["key"], args.env_args["lbf_action_mask"])
@@ -2099,6 +2105,9 @@ def validate_algorithm_config(args: SimpleNamespace) -> None:
             args.env_args["key"],
             args.env_args["rware_request_replacement"],
         )
+    elif args.env == "capturetarget":
+        if type(args.env_args["avoid_initial_capture"]) is not bool:
+            raise ValueError("env_args.avoid_initial_capture must be a boolean")
     elif args.env == "pettingzoo" and args.env_args["trainable_cnn"] is True:
         validate_trainable_cnn_options(args.cnn_features_dim, args.cnn_microbatch_size)
         # A raw-image token's width is known before launching workers. Vector

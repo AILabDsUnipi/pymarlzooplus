@@ -400,6 +400,12 @@ class TestCheckpointRegressions(unittest.TestCase):
             mpe_climbing_spread_prefer_shared=False,
             mpe_double_spread_unique_agents=False,
             mpe_predator_prey_avoid_initial_capture=False,
+            mpe_double_spread_avoid_positive_start=False,
+            mpe_climbing_spread_avoid_positive_start=False,
+            mpe_simple_adversary_avoid_positive_start=False,
+            mpe_simple_tag_avoid_positive_start=False,
+            mpe_world_comm_avoid_positive_start=False,
+            mpe_sparse_predator_prey_avoid_initial_capture=False,
         )
         for key, field in (
             ("mpe:SimpleSpread-3-v0", "mpe_spread_exclude_self_collisions"),
@@ -410,12 +416,22 @@ class TestCheckpointRegressions(unittest.TestCase):
             ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_prefer_shared"),
             ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_unique_agents"),
             ("mpe:CooperativePredatorPrey-v0", "mpe_predator_prey_avoid_initial_capture"),
+            ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_avoid_positive_start"),
+            ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_avoid_positive_start"),
+            ("mpe:SimpleAdversary-v0", "mpe_simple_adversary_avoid_positive_start"),
+            ("mpe:SimpleTag-v0", "mpe_simple_tag_avoid_positive_start"),
+            ("mpe:SimpleWorldComm-v0", "mpe_world_comm_avoid_positive_start"),
+            ("mpe:SparsePredatorPrey-v0", "mpe_sparse_predator_prey_avoid_initial_capture"),
+            ("CaptureTarget-6x6-1t-2a-v0", "avoid_initial_capture"),
         ):
-            settings = dict(key=key, reward_scalarisation="sum")
-            args, _, learner, _ = rollout("qmix", env="gymma", env_args=settings)
+            env = "gymma" if key.startswith("mpe:") else "capturetarget"
+            settings = {"key": key}
+            if env == "gymma":
+                settings["reward_scalarisation"] = "sum"
+            args, _, learner, _ = rollout("qmix", env=env, env_args=settings)
             with self.subTest(key=key, field=field), tempfile.TemporaryDirectory() as directory:
                 learner.save_models(directory)
-                args.env_args.update(defaults)
+                args.env_args.update(defaults if env == "gymma" else {field: False})
                 learner.load_models(directory)
                 for enabled in (True, False):
                     args.env_args[field] = enabled

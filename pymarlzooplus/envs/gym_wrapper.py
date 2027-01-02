@@ -533,6 +533,18 @@ class _GymmaWrapper(MultiAgentEnv):
             by both ClimbingSpread agents.
         mpe_multi_speaker_listener_avoid_initial_bonus: Redraw MultiSpeakerListener
             layouts with a listener already in bonus range.
+        mpe_double_spread_avoid_positive_start:
+            Redraw positive DoubleSpread occupancy scores.
+        mpe_climbing_spread_avoid_positive_start:
+            Redraw positive ClimbingSpread team totals.
+        mpe_simple_adversary_avoid_positive_start:
+            Redraw positive combined SimpleAdversary scores.
+        mpe_simple_tag_avoid_positive_start:
+            Redraw positive combined SimpleTag scores.
+        mpe_world_comm_avoid_positive_start:
+            Redraw positive combined SimpleWorldComm scores.
+        mpe_sparse_predator_prey_avoid_initial_capture:
+            Redraw already-captured SparsePredatorPrey starts.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -556,6 +568,12 @@ class _GymmaWrapper(MultiAgentEnv):
         mpe_predator_prey_avoid_initial_capture: bool = False,
         mpe_climbing_spread_prefer_shared: bool = False,
         mpe_multi_speaker_listener_avoid_initial_bonus: bool = False,
+        mpe_double_spread_avoid_positive_start: bool = False,
+        mpe_climbing_spread_avoid_positive_start: bool = False,
+        mpe_simple_adversary_avoid_positive_start: bool = False,
+        mpe_simple_tag_avoid_positive_start: bool = False,
+        mpe_world_comm_avoid_positive_start: bool = False,
+        mpe_sparse_predator_prey_avoid_initial_capture: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -600,6 +618,18 @@ class _GymmaWrapper(MultiAgentEnv):
             mpe_multi_speaker_listener_avoid_initial_bonus: Require every listener
                 to start outside its assigned bonus region under the selected
                 MultiSpeakerListener cutoff. Defaults to False.
+            mpe_double_spread_avoid_positive_start:
+                Redraw positive DoubleSpread occupancy scores.
+            mpe_climbing_spread_avoid_positive_start:
+                Redraw positive ClimbingSpread team totals.
+            mpe_simple_adversary_avoid_positive_start:
+                Redraw positive combined SimpleAdversary scores.
+            mpe_simple_tag_avoid_positive_start:
+                Redraw positive combined SimpleTag scores.
+            mpe_world_comm_avoid_positive_start:
+                Redraw positive combined SimpleWorldComm scores.
+            mpe_sparse_predator_prey_avoid_initial_capture:
+                Redraw already-captured SparsePredatorPrey starts.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -632,6 +662,12 @@ class _GymmaWrapper(MultiAgentEnv):
                 mpe_predator_prey_avoid_initial_capture,
                 prefer_shared=mpe_climbing_spread_prefer_shared,
                 avoid_initial_bonus=mpe_multi_speaker_listener_avoid_initial_bonus,
+                double_start=mpe_double_spread_avoid_positive_start,
+                climbing_start=mpe_climbing_spread_avoid_positive_start,
+                adversary_start=mpe_simple_adversary_avoid_positive_start,
+                tag_start=mpe_simple_tag_avoid_positive_start,
+                world_comm_start=mpe_world_comm_avoid_positive_start,
+                sparse_capture=mpe_sparse_predator_prey_avoid_initial_capture,
             )
         )
         validate_gymma_msg_bits(key, msg_bits, kwargs)

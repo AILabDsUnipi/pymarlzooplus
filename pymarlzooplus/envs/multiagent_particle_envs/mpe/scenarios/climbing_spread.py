@@ -21,6 +21,7 @@ class Scenario(BaseScenario):
             disks to overlap to earn a payoff or incur a lone-agent penalty.
         mpe_climbing_spread_prefer_shared: Give both agents the highest payoff
             among landmarks they occupy together, if any.
+        mpe_climbing_spread_avoid_positive_start: Redraw positive team starts.
     """
 
     def __init__(
@@ -28,6 +29,7 @@ class Scenario(BaseScenario):
         *,
         mpe_climbing_spread_require_overlap: bool = False,
         mpe_climbing_spread_prefer_shared: bool = False,
+        mpe_climbing_spread_avoid_positive_start: bool = False,
     ) -> None:
         """Select the occupancy and scoring rules for this scenario across resets.
 
@@ -36,12 +38,15 @@ class Scenario(BaseScenario):
                 False keeps the larger entity's diameter as the cutoff.
             mpe_climbing_spread_prefer_shared: Prioritize a shared landmark.
                 False keeps each agent's own highest-value landmark first.
+            mpe_climbing_spread_avoid_positive_start: Keep a layout only if
+                the sum of both payoffs is zero or negative.
 
         Returns:
-            None. Both options affect rewards only.
+            None. Both scoring rules apply when checking initial layouts.
         """
         self.require_overlap: bool = mpe_climbing_spread_require_overlap
         self.prefer_shared: bool = mpe_climbing_spread_prefer_shared
+        self.avoid_positive_start: bool = mpe_climbing_spread_avoid_positive_start
 
     def make_world(self) -> World:
         """Construct this scenario's agents, landmarks, communication dimensions, and physical
@@ -49,6 +54,9 @@ class Scenario(BaseScenario):
 
         Returns:
             World: Initialized world with scenario-specific agents and landmarks.
+
+        Raises:
+            RuntimeError: No eligible starting layout was found within the draw limit.
         """
         world = World()
         # set any world properties first
@@ -74,15 +82,34 @@ class Scenario(BaseScenario):
         return world
 
     def reset_world(self, world: World) -> None:
-        """Initialize episode positions, velocities, communications, colors, and role-specific
-        goals for this scenario.
+        """Draw a ClimbingSpread layout under the selected start rule.
 
         Args:
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            world: Existing particles and their seeded random stream.
 
         Returns:
-            None: Resets positions, velocities, goals, and communications in the existing world.
+            None. The default keeps every layout. The opt-in rejects a positive
+            sum of agent rewards before any controls or physics are applied.
+
+        Raises:
+            RuntimeError: All 64 draws already score above zero.
+        """
+        self._reset_scored_layout(
+            world,
+            self._draw_layout,
+            name="ClimbingSpread",
+            avoid_positive_start=self.avoid_positive_start,
+        )
+
+    @staticmethod
+    def _draw_layout(world: World) -> None:
+        """Sample one complete ClimbingSpread layout in the original order.
+
+        Args:
+            world: Particle world whose random stream advances by one layout.
+
+        Returns:
+            None. Reset positions, velocities and messages in place.
         """
         # random properties for agents
         for i, agent in enumerate(world.agents):

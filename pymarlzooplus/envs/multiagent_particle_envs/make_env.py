@@ -25,6 +25,12 @@ def make_env(
     mpe_climbing_spread_prefer_shared: bool = False,
     mpe_double_spread_unique_agents: bool = False,
     mpe_predator_prey_avoid_initial_capture: bool = False,
+    mpe_double_spread_avoid_positive_start: bool = False,
+    mpe_climbing_spread_avoid_positive_start: bool = False,
+    mpe_simple_adversary_avoid_positive_start: bool = False,
+    mpe_simple_tag_avoid_positive_start: bool = False,
+    mpe_world_comm_avoid_positive_start: bool = False,
+    mpe_sparse_predator_prey_avoid_initial_capture: bool = False,
     end_on_capture: bool = False,
     **environment_options: Any,
 ) -> ParticleEnv:
@@ -52,6 +58,18 @@ def make_env(
             counting any agent twice. All reward opt-ins default to False.
         mpe_predator_prey_avoid_initial_capture: Redraw CooperativePredatorPrey starts
             that already satisfy the capture rule. Defaults to False.
+        mpe_double_spread_avoid_positive_start:
+            Redraw positive DoubleSpread occupancy scores.
+        mpe_climbing_spread_avoid_positive_start:
+            Redraw positive ClimbingSpread team totals.
+        mpe_simple_adversary_avoid_positive_start:
+            Redraw positive combined SimpleAdversary scores.
+        mpe_simple_tag_avoid_positive_start:
+            Redraw positive combined SimpleTag scores.
+        mpe_world_comm_avoid_positive_start:
+            Redraw positive combined SimpleWorldComm scores.
+        mpe_sparse_predator_prey_avoid_initial_capture:
+            Redraw already-captured SparsePredatorPrey starts.
         end_on_capture: Use the sparse predator-prey scenario's termination
             rule. The SparsePredatorPrey registration enables it. Direct calls
             to that scenario keep the original continuing task. The separate
@@ -85,6 +103,12 @@ def make_env(
         mpe_predator_prey_avoid_initial_capture,
         prefer_shared=mpe_climbing_spread_prefer_shared,
         avoid_initial_bonus=mpe_multi_speaker_listener_avoid_initial_bonus,
+        double_start=mpe_double_spread_avoid_positive_start,
+        climbing_start=mpe_climbing_spread_avoid_positive_start,
+        adversary_start=mpe_simple_adversary_avoid_positive_start,
+        tag_start=mpe_simple_tag_avoid_positive_start,
+        world_comm_start=mpe_world_comm_avoid_positive_start,
+        sparse_capture=mpe_sparse_predator_prey_avoid_initial_capture,
     )
     options = {} if world_options is None else world_options
     if name == "simple_doublespread" or (

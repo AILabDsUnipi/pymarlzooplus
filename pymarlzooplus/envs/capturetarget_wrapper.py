@@ -85,7 +85,7 @@ class _CaptureTargetWrapper(MultiAgentEnv):
         render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
             plotting behavior. Defaults to ``False``.
         kwargs (Any): Additional named options forwarded to the wrapped implementation or
-            configuration builder.
+            configuration builder, including avoid_initial_capture.
     """
 
     def __init__(
@@ -110,7 +110,8 @@ class _CaptureTargetWrapper(MultiAgentEnv):
             render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
                 plotting behavior. Defaults to ``False``.
             kwargs (Any): Additional named options forwarded to the wrapped implementation or
-                configuration builder.
+                configuration builder. Set avoid_initial_capture to True to redraw
+                starts with both agents already on the target.
 
         Returns:
             None. Owns the Gymnasium environment until close. If setup fails,
@@ -349,6 +350,9 @@ class _CaptureTargetWrapper(MultiAgentEnv):
         Returns:
             Tuple[Union[ndarray, Sequence[ndarray]], ndarray]: Initial per-agent observations
                 and centralized state, in that order.
+
+        Raises:
+            RuntimeError: Every layout within the reset budget is already captured.
         """
 
         # Control seed

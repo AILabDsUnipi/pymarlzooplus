@@ -127,6 +127,13 @@ def mpe_scenario_options(
     avoid_initial_capture: bool = False,
     prefer_shared: bool = False,
     avoid_initial_bonus: bool = False,
+    *,
+    double_start: bool = False,
+    climbing_start: bool = False,
+    adversary_start: bool = False,
+    tag_start: bool = False,
+    world_comm_start: bool = False,
+    sparse_capture: bool = False,
 ) -> Dict[str, bool]:
     """Validate and forward the selected scenario's reward and reset options.
 
@@ -140,6 +147,12 @@ def mpe_scenario_options(
         avoid_initial_capture: Redraw captured starts in CooperativePredatorPrey.
         prefer_shared: Prioritize the best shared landmark in ClimbingSpread.
         avoid_initial_bonus: Redraw MultiSpeakerListener starts with a goal bonus.
+        double_start: Redraw positive DoubleSpread occupancy scores.
+        climbing_start: Redraw positive ClimbingSpread team totals.
+        adversary_start: Redraw positive combined SimpleAdversary scores.
+        tag_start: Redraw positive combined SimpleTag scores.
+        world_comm_start: Redraw positive combined SimpleWorldComm scores.
+        sparse_capture: Redraw already-captured SparsePredatorPrey starts.
 
     Returns:
         Keyword arguments for the selected scenario. With all defaults this
@@ -161,6 +174,12 @@ def mpe_scenario_options(
         ("mpe_climbing_spread_require_overlap", require_overlap, "climbing_spread"),
         ("mpe_climbing_spread_prefer_shared", prefer_shared, "climbing_spread"),
         ("mpe_double_spread_unique_agents", unique_agents, "simple_doublespread"),
+        ("mpe_double_spread_avoid_positive_start", double_start, "simple_doublespread"),
+        ("mpe_climbing_spread_avoid_positive_start", climbing_start, "climbing_spread"),
+        ("mpe_simple_adversary_avoid_positive_start", adversary_start, "simple_adversary"),
+        ("mpe_simple_tag_avoid_positive_start", tag_start, "simple_tag"),
+        ("mpe_world_comm_avoid_positive_start", world_comm_start, "simple_world_comm"),
+        ("mpe_sparse_predator_prey_avoid_initial_capture", sparse_capture, "sparse_predator_prey"),
         (
             "mpe_predator_prey_avoid_initial_capture",
             avoid_initial_capture,
@@ -563,6 +582,12 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
             "mpe_climbing_spread_prefer_shared",
             "mpe_double_spread_unique_agents",
             "mpe_predator_prey_avoid_initial_capture",
+            "mpe_double_spread_avoid_positive_start",
+            "mpe_climbing_spread_avoid_positive_start",
+            "mpe_simple_adversary_avoid_positive_start",
+            "mpe_simple_tag_avoid_positive_start",
+            "mpe_world_comm_avoid_positive_start",
+            "mpe_sparse_predator_prey_avoid_initial_capture",
         ):
             if settings.get(field) is False:
                 del settings[field]
@@ -579,6 +604,8 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
                 settings.pop("normalised_coordinates", None)
         elif key.startswith("lbforaging:Foraging-grid-"):
             settings.setdefault("grid_observation", True)
+    if env == "capturetarget" and settings.get("avoid_initial_capture") is False:
+        del settings["avoid_initial_capture"]
     if settings.get("trainable_cnn"):
         # A policy CNN receives pixels and never consumes the frozen encoder.
         settings.pop("image_encoder", None)
