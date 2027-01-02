@@ -32,6 +32,7 @@ from pymarlzooplus.utils.environments.foraging import (
 from pymarlzooplus.utils.environments.task_settings import (
     mpe_scenario,
     mpe_scenario_options,
+    mpe_team_score_units,
     validate_gymma_msg_bits,
     validate_gymma_reward_scalarisation,
     validate_lbf_action_mask,
@@ -679,6 +680,10 @@ class _GymmaWrapper(MultiAgentEnv):
         # Wrappers
         with make_gym_env(key, **kwargs) as self.original_env:
             backend = self.original_env
+            if mpe_team_score_units(scenario, kwargs) is not None:
+                # The scenario already scores the whole team. Request one
+                # scalar before MPE sums and broadcasts per-agent rewards.
+                backend.unwrapped.reward_is_global = True
             if "rware" in key:
                 validate_request_capacity(backend.unwrapped, rware_request_replacement)
             if self.lbf_food_placement == "exact":
@@ -729,12 +734,11 @@ class _GymmaWrapper(MultiAgentEnv):
         """Convert the simulator reward into the scalar stored by both runners.
 
         EPyMARL's Gymma wrapper sums per-agent rewards by default and offers
-        their arithmetic mean. In collaborative MPE worlds the simulator has
-        already summed the scenario rewards and sent each agent a copy. With
-        N agents the default therefore returns N times that total. The mean
-        returns one copy and also averages genuinely individual rewards.
-        Equal entries alone cannot tell these cases apart, so always use the
-        configured reduction. The simulator and replay keep their usual APIs.
+        their arithmetic mean. DoubleSpread and SimpleSpeakerListener supply
+        scalar team scores. Collaborative MPE tasks with individual payoffs
+        send each agent a copy of the summed payoffs. Equal vector entries
+        alone cannot identify a global score, so vectors always use the
+        configured reduction.
 
         Args:
             reward: A real team scalar, including a zero-dimensional NumPy

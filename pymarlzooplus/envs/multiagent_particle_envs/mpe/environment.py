@@ -36,6 +36,11 @@ class MultiAgentEnv(gym.Env):
     The world owns physical state. This adapter maps discrete policy actions into
     physical/communication controls and collects per-agent results after one shared world step.
 
+    Attributes:
+        reward_is_global: Gymma sets this for a callback that already returns
+            a single team score independently of its agent argument. Standalone
+            particle environments return reward vectors by default.
+
     Args:
         world (World): Particle-world state containing agents, landmarks, dynamics
             constants, and communication channels.
@@ -111,6 +116,7 @@ class MultiAgentEnv(gym.Env):
         self.force_discrete_action = world.discrete_action
         # if true, every agent has the same reward
         self.shared_reward = world.collaborative
+        self.reward_is_global: bool = False
         self.time = 0
 
         # configure spaces
@@ -187,7 +193,7 @@ class MultiAgentEnv(gym.Env):
     def step(
         self,
         action_n: Union[Sequence[Union[int, ndarray]], ndarray],
-    ) -> Tuple[List[ndarray], List[float], List[bool], List[bool], Dict[str, Any]]:
+    ) -> Tuple[List[ndarray], Union[float, List[float]], List[bool], List[bool], Dict[str, Any]]:
         """Validate one joint action and advance the particle world by one step.
 
         Args:
@@ -196,8 +202,9 @@ class MultiAgentEnv(gym.Env):
 
         Returns:
             Per-agent observations, rewards, terminal flags, false truncation
-            flags and scenario diagnostics. Shared-reward worlds repeat the
-            sum of the native agent rewards for each policy agent.
+            flags and scenario diagnostics. Global scores pass through once
+            as a scalar. Otherwise the reward is a vector, with collaborative
+            worlds repeating the sum of individual payoffs for each agent.
 
         Raises:
             ValueError: The number of actions or a per-agent index is invalid.
@@ -232,22 +239,26 @@ class MultiAgentEnv(gym.Env):
 
         for agent in self.agents:
             obs_n.append(self._get_obs(agent))
-            reward_n.append(self._get_reward(agent))
+            if not self.reward_is_global:
+                reward_n.append(self._get_reward(agent))
             done_n.append(self._get_done(agent))
 
             info_n["n"].append(self._get_info(agent))
 
-        # all agents get total reward in cooperative case
-        reward = np.sum(reward_n)
-        # The scenario declares whether per-agent rewards become a shared team sum.
-        # The outer Gym wrapper retains its own reward-aggregation convention.
-        if self.shared_reward:
-            reward_n = [reward] * self.n
+        reward: Union[float, List[float]]
+        if self.reward_is_global:
+            # The callback accepts an agent for the shared MPE interface but
+            # computes one score from all positions in the post-step world.
+            reward = self._get_reward(self.agents[0])
+        elif self.shared_reward:
+            reward = [np.sum(reward_n)] * self.n
+        else:
+            reward = reward_n
 
         # Just for support with gymnasium
         truncated = [False] * len(done_n)
 
-        return obs_n, reward_n, done_n, truncated, info_n
+        return obs_n, reward, done_n, truncated, info_n
 
     def reset(
         self,

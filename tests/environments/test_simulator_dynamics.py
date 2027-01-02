@@ -222,13 +222,12 @@ class TestParticleActions(unittest.TestCase):
         """Exercise Gymma's registered teams and a seeded single-agent overlap.
 
         Returns:
-            None. The original and opt-in worlds stay in sync. Both Gymma
-            reductions use the selected rule. Tangency still counts as outside.
+            None. Both Gymma modes return the smaller group size once. The
+            two occupancy rules preserve identical motion and strict tangency.
         """
         for count in range(2, 11, 2):
             key = f"mpe:DoubleSpread-{count}ag-v0"
             for mode in ("sum", "mean"):
-                scale = count * count if mode == "sum" else count
                 with self.subTest(count=count, mode=mode), closing(
                     _GymmaWrapper(key, seed=798, reward_scalarisation=mode)
                 ) as original, closing(
@@ -243,9 +242,21 @@ class TestParticleActions(unittest.TestCase):
                     idle = [0] * count
                     if count == 4:
                         # Only the third agent reaches either landmark, and it reaches both.
-                        self.assertEqual(original.step(idle)[0], scale)
+                        self.assertEqual(original.step(idle)[0], 1)
                         self.assertEqual(unique.step(idle)[0], 0)
                         np.testing.assert_array_equal(original.get_obs(), unique.get_obs())
+                    # Extra agents away from both goals should have no effect.
+                    # An even split then scores exactly half the team size.
+                    for env in (original, unique):
+                        for group in (1, count // 2):
+                            env.reset()
+                            world = env.original_env.unwrapped.world
+                            for landmark, x in zip(world.landmarks, (-0.7, 0.7)):
+                                landmark.state.p_pos[:] = (x, 0)
+                            for i, agent in enumerate(world.agents):
+                                x = (-0.7, 0.7)[i % 2] if i < 2 * group else 0
+                                agent.state.p_pos[:] = (x, 0)
+                            self.assertEqual(env.step(idle)[0], group)
                     for radius, before, after in (
                         (0.15, count, count // 2),
                         (0.20, 0, 0),
@@ -257,8 +268,85 @@ class TestParticleActions(unittest.TestCase):
                                 agent.state.p_pos[:] = 0
                             for landmark, x in zip(world.landmarks, (-radius, radius)):
                                 landmark.state.p_pos[:] = (x, 0)
-                            self.assertEqual(env.step(idle)[0], scale * expected)
+                            self.assertEqual(env.step(idle)[0], expected)
                         np.testing.assert_array_equal(original.get_obs(), unique.get_obs())
+
+    def test_double_spread_team_score_follows_the_effective_scenario(self) -> None:
+        """Check Gymma's scalar path against the standalone particle interface.
+
+        Returns:
+            None. Seed 798 scores one through either Gymma registration.
+            Standalone MPE retains its vector and benchmark. Replacing the
+            scenario or its reward callback still uses normal vector reduction.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        key = "mpe:DoubleSpread-4ag-v0"
+        size = {"N": 4}
+        idle = [0] * 4
+        with closing(make_env("simple_doublespread", benchmark=True, world_options=size)) as env:
+            initial, _ = env.reset(seed=798)
+            following, rewards, _, _, info = env.step(idle)
+            self.assertEqual(rewards, [4.0] * 4)
+            self.assertEqual(info["n"], [1.0] * 4)
+        override = dict(scenario_name="simple_doublespread", world_options=size)
+        for task, options in ((key, {}), ("mpe:SimpleReference-v0", override)):
+            with self.subTest(key=task), closing(
+                _GymmaWrapper(task, seed=798, benchmark=True, time_limit=1, **options)
+            ) as wrapped:
+                np.testing.assert_array_equal(wrapped.reset()[0], initial)
+                native = wrapped.original_env.unwrapped
+                with patch.object(native, "reward_callback", wraps=native.reward_callback) as call:
+                    self.assertEqual(wrapped.step(idle), (1.0, True, {"episode_limit": True}))
+                    call.assert_called_once()
+                np.testing.assert_array_equal(wrapped.get_obs(), following)
+                self.assertEqual(wrapped.get_info()["n"], info["n"])
+
+        with closing(_GymmaWrapper(key, scenario_name="simple_spread", seed=17)) as spread:
+            spread.reset()
+            score, _, _ = spread.step([0] * 3)
+            native = spread.original_env.unwrapped
+            total = sum(native.reward_callback(a, native.world) for a in native.agents)
+            self.assertAlmostEqual(score, 3 * total)
+        for mode, expected in (("sum", 16.0), ("mean", 4.0)):
+            with closing(
+                _GymmaWrapper(key, reward_scalarisation=mode, reward_callback=Mock(return_value=1))
+            ) as custom:
+                custom.reset()
+                self.assertEqual(custom.step(idle)[0], expected)
+
+    def test_simple_speaker_listener_scores_the_listener_distance_once(self) -> None:
+        """Check the listener's assigned goal after both idle and moving steps.
+
+        Returns:
+            None. The speaker and listener share one negative squared distance
+            in Gymma. Direct MPE keeps its vector, messages and benchmark.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        key = "mpe:SimpleSpeakerListener-v0"
+        for mode in ("sum", "mean"):
+            with self.subTest(mode=mode), closing(
+                make_env("simple_speaker_listener", benchmark=True)
+            ) as direct, closing(
+                _GymmaWrapper(key, seed=3, reward_scalarisation=mode, benchmark=True)
+            ) as wrapped:
+                direct.reset(seed=3)
+                wrapped.reset()
+                native = wrapped.original_env.unwrapped
+                for world in (direct.world, native.world):
+                    world.agents[0].goal_b.state.p_pos[:] = (-0.5, 0)
+                    world.agents[1].state.p_pos[:] = (0.5, 0)
+                for actions in ([0, 0], [1, 2], [2, 4]):
+                    observations, vector, _, _, info = direct.step(actions)
+                    speaker, listener = direct.world.agents
+                    offset = listener.state.p_pos - speaker.goal_b.state.p_pos
+                    expected = -float(offset @ offset)
+                    np.testing.assert_allclose(vector, [2 * expected] * 2)
+                    self.assertAlmostEqual(wrapped.step(actions)[0], expected)
+                    self.assertEqual(wrapped.get_info()["n"], info["n"])
+                    for actual, original in zip(wrapped.get_obs(), observations):
+                        np.testing.assert_array_equal(actual[: len(original)], original)
 
     def test_particle_benchmark_preserves_transitions_and_individual_scores(self) -> None:
         """Exercise scenarios without a specialized benchmark callback.
@@ -923,8 +1011,8 @@ class TestParticleActions(unittest.TestCase):
         """Exercise the standalone factory and Gymma with explicit scenario overrides.
 
         Returns:
-            None. Direct and registered scenarios agree. Invalid types,
-            conflicting choices and options for other tasks fail before startup.
+            None. Gymma returns the DoubleSpread occupancy score or the usual
+            vector sum. Invalid types and mismatched scenarios fail before startup.
         """
         from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
 
@@ -957,7 +1045,11 @@ class TestParticleActions(unittest.TestCase):
                 direct.reset(seed=17)
                 wrapped.reset()
                 actions = [0] * direct.n
-                self.assertAlmostEqual(sum(direct.step(actions)[1]), wrapped.step(actions)[0])
+                rewards = direct.step(actions)[1]
+                expected = sum(rewards)
+                if scenario == "simple_doublespread":
+                    expected = direct.reward_callback(direct.agents[0], direct.world)
+                self.assertAlmostEqual(expected, wrapped.step(actions)[0])
             for invalid in ("False", 1, None):
                 with self.assertRaisesRegex(ValueError, flag):
                     make_env(scenario, **{flag: invalid})

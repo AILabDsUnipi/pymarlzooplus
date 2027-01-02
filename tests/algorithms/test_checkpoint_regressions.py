@@ -230,6 +230,31 @@ class TestCheckpointRegressions(unittest.TestCase):
             self.assertIn("env_args.reward_scalarisation", logs.output[0])
             self.assert_state_equal(mac.agent.state_dict(), other.agent.state_dict())
 
+    def test_mpe_team_score_checkpoints_require_scalar_units(self) -> None:
+        """Distinguish a scalar score from earlier reductions of repeated copies.
+
+        Returns:
+            None. Both Gymma modes can restore a current model. A checkpoint
+            trained on a repeated reward fails before any tensor is loaded.
+        """
+        for key in ("mpe:DoubleSpread-4ag-v0", "mpe:SimpleSpeakerListener-v0"):
+            options = dict(key=key, reward_scalarisation="sum")
+            args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                learner.save_models(directory)
+                self.assertEqual(args.env_args["reward_scalarisation"], "sum")
+                args.env_args["reward_scalarisation"] = "mean"
+                learner.load_models(directory)
+                path = Path(directory) / "checkpoint_metadata.json"
+                metadata = json.loads(path.read_text())
+                for old_mode in ("sum", "mean"):
+                    metadata["env_args"]["reward_scalarisation"] = old_mode
+                    path.write_text(json.dumps(metadata))
+                    with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                        with self.assertRaisesRegex(ValueError, "env_args.reward_scalarisation"):
+                            learner.load_models(directory)
+                        read.assert_not_called()
+
     def test_updet_climbing_spread_checkpoint_requires_the_same_identities(self) -> None:
         """Validate landmark embedding compatibility before loading tensors.
 

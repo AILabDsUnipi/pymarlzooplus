@@ -79,6 +79,27 @@ def mpe_scenario(key: str, options: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def mpe_team_score_units(scenario: Optional[str], options: Dict[str, Any]) -> Optional[str]:
+    """Identify a built-in particle reward that already scores the whole team.
+
+    Args:
+        scenario: Effective scenario after applying registration overrides.
+        options: Simulator arguments, possibly including a custom reward callback.
+
+    Returns:
+        The scalar score's units for Gymma and checkpoint identity, or None
+        when the scenario returns individual payoffs. Replacement callbacks
+        keep the per-agent contract even if their values coincide.
+    """
+    if "reward_callback" in options:
+        return None
+    if scenario == "simple_doublespread":
+        return "occupancy_count"
+    if scenario == "simple_speaker_listener":
+        return "negative_squared_distance"
+    return None
+
+
 def mpe_has_opposing_roles(env_args: Dict[str, Any]) -> bool:
     """Identify particle tasks where one reward combines opposing objectives.
 
@@ -510,6 +531,12 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
     settings = {key: value for key, value in env_args.items() if key not in _EXECUTION_OPTIONS}
     key = settings.get("key")
     if env == "gymma" and isinstance(key, str):
+        team_units = mpe_team_score_units(mpe_scenario(key, settings), settings)
+        if team_units is not None:
+            # Record the effective units in model and replay metadata. Both
+            # reductions now pass through a scalar. Neither can reuse training
+            # state saved when the repeated reward vector was reduced.
+            settings["reward_scalarisation"] = team_units
         # Older model and replay files predate the opt-ins. False preserves
         # the original rewards and reset distribution. Keep True in both
         # identities to prevent silently mixing different task rules.

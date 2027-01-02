@@ -1194,10 +1194,20 @@ can count toward one landmark at most. The reward uses the largest achievable
 smaller group. Tests compare all 256 four-agent contact patterns against
 exhaustive assignments and exercise both Gymma reductions on every registered
 team size. With seed 798 and four idle agents, just one reaches both landmarks.
-The first Gymma sum changes from 16 to 0.
+The first Gymma reward changes from 1 to 0 when unique counting is enabled.
 
-Model and replay tests verify that old runs match the disabled settings and
-training cannot switch reward formulas at resume.
+Gymma uses DoubleSpread's occupancy count once under both `sum` and `mean`.
+The tests hold one agent at each landmark and vary the number of agents away
+from both. The score stays at 1. An even split scores half the team size.
+
+SimpleSpeakerListener also has one team score. At a listener-to-goal
+distance of 1, both Gymma modes return -1. Tests check the squared distance
+after movement and compare messages with the standalone simulator. Both
+tasks retain standalone MPE's per-agent vector and benchmark. Model and
+replay metadata distinguish the scalar units from the old multiplied rewards.
+
+Model and replay tests verify that a missing opt-in matches its disabled
+setting. Resuming training requires the same reward units and formula.
 
 `tests.environments.test_mpe_seeding` exercises complete steps of the real particle-world core
 with movement noise, communication noise, and both together. Noise uses the world's

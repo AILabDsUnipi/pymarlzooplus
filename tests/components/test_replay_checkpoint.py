@@ -470,6 +470,43 @@ class TestReplayCheckpoint(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Incompatible replay"):
                     load_replay_buffer(self.directory, self._uniform_buffer(), self.args)
 
+    def test_mpe_team_score_replay_requires_scalar_units(self) -> None:
+        """Apply the effective reward scale when a scenario overrides a registered ID.
+
+        Returns:
+            None. Current scalar rewards load under either reduction. Former
+            multiplied rewards are rejected before inserting any episode.
+        """
+        replay = self._uniform_buffer()
+        replay.insert_episode_batch(self.batch)
+        path = Path(self.directory) / "replay_buffer.npz"
+        for scenario, options in (
+            ("simple_doublespread", {"N": 4}),
+            ("simple_speaker_listener", {}),
+        ):
+            with self.subTest(scenario=scenario):
+                self.args.env_args = dict(
+                    key="mpe:SimpleReference-v0",
+                    scenario_name=scenario,
+                    world_options=options,
+                    reward_scalarisation="mean",
+                )
+                save_replay_buffer(self.directory, replay, self.args)
+                self.args.env_args["reward_scalarisation"] = "sum"
+                restored = self._uniform_buffer()
+                self.assertTrue(load_replay_buffer(self.directory, restored, self.args))
+                with np.load(path, allow_pickle=False) as archive:
+                    contents = dict(archive)
+                metadata = json.loads(contents["metadata"].item())
+                for old_mode in ("sum", "mean"):
+                    metadata["schema"]["environment"]["reward_scalarisation"] = old_mode
+                    contents["metadata"] = np.asarray(json.dumps(metadata))
+                    np.savez(path, **contents)
+                    target = self._uniform_buffer()
+                    with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+                        load_replay_buffer(self.directory, target, self.args)
+                    self.assertEqual(target.episodes_in_buffer, 0)
+
     def test_replay_retains_the_selected_mpe_reward_rule(self) -> None:
         """Keep old replay usable while protecting rewards and starting layouts.
 

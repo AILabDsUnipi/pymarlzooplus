@@ -11,6 +11,9 @@ env_args:
   # Apply to per-agent rewards before logging returns or storing transitions.
   # "sum" (EPyMARL default) adds all entries. "mean" divides that sum by the
   # agent count. A scalar team reward passes through unchanged in both modes.
+  # DoubleSpread and SimpleSpeakerListener supply one scalar. The latter
+  # scores minus the squared listener-to-goal distance, so distance 1 gives
+  # -1 in both modes. Start fresh for both tasks after the scale change.
   # In collaborative MPE tasks such as SimpleSpread, each agent receives the
   # same team total. For [-6, -6, -6], sum gives -18 and mean gives -6.
   # Mean also averages distinct agent rewards in LBF, RWARE and other MPE tasks.
@@ -45,7 +48,11 @@ env_args:
   # DoubleSpread only. False counts an agent on both landmarks if it overlaps
   # both. True assigns each agent to at most one landmark it overlaps, choosing
   # the split that maximizes the smaller group. With four agents on both,
-  # the native score goes from 4 to 2. A two-per-landmark split still scores 2.
+  # the score goes from 4 to 2. A two-per-landmark split still scores 2.
+  # Gymma uses this team count once for both "sum" and "mean". One agent
+  # per landmark scores 1 regardless of how many agents are elsewhere.
+  # With N agents, earlier "sum" runs multiplied the count by N squared
+  # and "mean" runs multiplied it by N.
   mpe_double_spread_unique_agents: False
   # CooperativePredatorPrey only. True redraws the whole initial layout when
   # two or more predators are within 0.225 of the prey. The first valid draw
