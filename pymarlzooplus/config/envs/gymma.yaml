@@ -218,6 +218,14 @@ t_max: 10000000
 # For a new UPDeT model with separate landmark embeddings and the original reward
 #   python -m pymarlzooplus.main --config=updet --env-config=gymma with \
 #     env_args.key=mpe:ClimbingSpread-v0 climbing_spread_landmark_ids=True
+#
+# MultiSpeakerListener uses 50 steps with this preset. Direct Gymma calls
+# without a time limit use 25. Some listeners start too far from their goals
+# to earn the bonus within those limits. For longer runs, try 70 steps with
+# either bonus radius. Keep the same limit when comparing episode returns.
+# python -m pymarlzooplus.main --config=qmix --env-config=gymma with \
+#   env_args.key=mpe:MultiSpeakerListener-v0 env_args.time_limit=70
+#
 # SimpleAdversary, SimpleCrypto, SimplePush, SimpleTag, SimpleWorldComm and
 # SparsePredatorPrey have opposing roles. Both "sum" and "mean" train all
 # agents on one reward.
