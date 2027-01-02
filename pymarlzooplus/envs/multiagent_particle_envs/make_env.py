@@ -20,6 +20,7 @@ def make_env(
     mpe_spread_exclude_self_collisions: bool = False,
     mpe_world_comm_food_proximity: bool = False,
     mpe_multi_speaker_listener_linear_cutoff: bool = False,
+    mpe_multi_speaker_listener_avoid_initial_bonus: bool = False,
     mpe_climbing_spread_require_overlap: bool = False,
     mpe_climbing_spread_prefer_shared: bool = False,
     mpe_double_spread_unique_agents: bool = False,
@@ -41,6 +42,8 @@ def make_env(
             food in SimpleWorldComm.
         mpe_multi_speaker_listener_linear_cutoff: Use the linear goal radius
             in MultiSpeakerListener.
+        mpe_multi_speaker_listener_avoid_initial_bonus: Redraw MultiSpeakerListener
+            layouts with a listener already in bonus range. Defaults to False.
         mpe_climbing_spread_require_overlap: Require overlapping disks for
             ClimbingSpread occupancy.
         mpe_climbing_spread_prefer_shared: Reward both ClimbingSpread agents
@@ -61,8 +64,8 @@ def make_env(
         An environment with its own world and scenario. The caller owns cleanup.
 
     Raises:
-        ValueError: A reward setting, spread team size or capture setting is invalid.
-        RuntimeError: No uncaptured starting layout was found within the draw limit.
+        ValueError: A reward setting, spread team size or reset rule is invalid.
+        RuntimeError: No valid starting layout was found within the draw limit.
     """
     from pymarlzooplus.envs.multiagent_particle_envs.mpe import scenarios
     from pymarlzooplus.envs.multiagent_particle_envs.mpe.environment import MultiAgentEnv
@@ -81,6 +84,7 @@ def make_env(
         mpe_double_spread_unique_agents,
         mpe_predator_prey_avoid_initial_capture,
         prefer_shared=mpe_climbing_spread_prefer_shared,
+        avoid_initial_bonus=mpe_multi_speaker_listener_avoid_initial_bonus,
     )
     options = {} if world_options is None else world_options
     if name == "simple_doublespread" or (

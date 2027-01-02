@@ -328,6 +328,10 @@ class TestGymFlattening(unittest.TestCase):
             self.assertNotIn("mpe_spread_exclude_self_collisions", make.call_args.kwargs)
             self.assertNotIn("mpe_world_comm_food_proximity", make.call_args.kwargs)
             self.assertNotIn("mpe_multi_speaker_listener_linear_cutoff", make.call_args.kwargs)
+            self.assertNotIn(
+                "mpe_multi_speaker_listener_avoid_initial_bonus",
+                make.call_args.kwargs,
+            )
             self.assertNotIn("mpe_climbing_spread_require_overlap", make.call_args.kwargs)
             self.assertNotIn("mpe_climbing_spread_prefer_shared", make.call_args.kwargs)
             self.assertNotIn("mpe_double_spread_unique_agents", make.call_args.kwargs)

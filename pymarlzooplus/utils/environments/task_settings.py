@@ -126,6 +126,7 @@ def mpe_scenario_options(
     unique_agents: bool = False,
     avoid_initial_capture: bool = False,
     prefer_shared: bool = False,
+    avoid_initial_bonus: bool = False,
 ) -> Dict[str, bool]:
     """Validate and forward the selected scenario's reward and reset options.
 
@@ -138,6 +139,7 @@ def mpe_scenario_options(
         unique_agents: Count each agent on at most one DoubleSpread landmark.
         avoid_initial_capture: Redraw captured starts in CooperativePredatorPrey.
         prefer_shared: Prioritize the best shared landmark in ClimbingSpread.
+        avoid_initial_bonus: Redraw MultiSpeakerListener starts with a goal bonus.
 
     Returns:
         Keyword arguments for the selected scenario. With all defaults this
@@ -151,6 +153,11 @@ def mpe_scenario_options(
         ("mpe_spread_exclude_self_collisions", exclude_self_collisions, "simple_spread"),
         ("mpe_world_comm_food_proximity", food_proximity, "simple_world_comm"),
         ("mpe_multi_speaker_listener_linear_cutoff", linear_cutoff, "multi_speaker_listener"),
+        (
+            "mpe_multi_speaker_listener_avoid_initial_bonus",
+            avoid_initial_bonus,
+            "multi_speaker_listener",
+        ),
         ("mpe_climbing_spread_require_overlap", require_overlap, "climbing_spread"),
         ("mpe_climbing_spread_prefer_shared", prefer_shared, "climbing_spread"),
         ("mpe_double_spread_unique_agents", unique_agents, "simple_doublespread"),
@@ -551,6 +558,7 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
             "mpe_spread_exclude_self_collisions",
             "mpe_world_comm_food_proximity",
             "mpe_multi_speaker_listener_linear_cutoff",
+            "mpe_multi_speaker_listener_avoid_initial_bonus",
             "mpe_climbing_spread_require_overlap",
             "mpe_climbing_spread_prefer_shared",
             "mpe_double_spread_unique_agents",

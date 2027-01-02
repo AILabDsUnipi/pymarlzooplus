@@ -531,6 +531,8 @@ class _GymmaWrapper(MultiAgentEnv):
             CooperativePredatorPrey.
         mpe_climbing_spread_prefer_shared: Prioritize the best landmark occupied
             by both ClimbingSpread agents.
+        mpe_multi_speaker_listener_avoid_initial_bonus: Redraw MultiSpeakerListener
+            layouts with a listener already in bonus range.
         **kwargs: Additional simulator-specific options passed to Gymnasium.
     """
 
@@ -553,6 +555,7 @@ class _GymmaWrapper(MultiAgentEnv):
         mpe_double_spread_unique_agents: bool = False,
         mpe_predator_prey_avoid_initial_capture: bool = False,
         mpe_climbing_spread_prefer_shared: bool = False,
+        mpe_multi_speaker_listener_avoid_initial_bonus: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the wrapped environment, spaces, and episode bookkeeping.
@@ -594,6 +597,9 @@ class _GymmaWrapper(MultiAgentEnv):
                 start with at most one predator in capture range. Defaults to False.
             mpe_climbing_spread_prefer_shared: Reward both agents for their best
                 shared ClimbingSpread landmark when available. Defaults to False.
+            mpe_multi_speaker_listener_avoid_initial_bonus: Require every listener
+                to start outside its assigned bonus region under the selected
+                MultiSpeakerListener cutoff. Defaults to False.
             **kwargs: Additional simulator-specific options passed to Gymnasium.
 
         Returns:
@@ -602,6 +608,7 @@ class _GymmaWrapper(MultiAgentEnv):
 
         Raises:
             ValueError: Invalid task, budget, reward, communication or LBF setting.
+            RuntimeError: A particle scenario exhausted its starting layout draws.
         """
 
         super().__init__(seed=seed)
@@ -624,6 +631,7 @@ class _GymmaWrapper(MultiAgentEnv):
                 mpe_double_spread_unique_agents,
                 mpe_predator_prey_avoid_initial_capture,
                 prefer_shared=mpe_climbing_spread_prefer_shared,
+                avoid_initial_bonus=mpe_multi_speaker_listener_avoid_initial_bonus,
             )
         )
         validate_gymma_msg_bits(key, msg_bits, kwargs)
@@ -1056,7 +1064,7 @@ class _GymmaWrapper(MultiAgentEnv):
                 and centralized state, in that order.
 
         Raises:
-            RuntimeError: Exact LBF placement or an uncaptured prey start
+            RuntimeError: Exact LBF placement or a valid particle layout
                 could not be drawn within the reset budget.
         """
 

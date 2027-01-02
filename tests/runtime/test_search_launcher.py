@@ -251,6 +251,14 @@ class TestSearchPreflight(unittest.TestCase):
                 [True, 1],
             ),
             (
+                {
+                    "--config": "updet",
+                    "env_args.mpe_multi_speaker_listener_avoid_initial_bonus": True,
+                },
+                "env_args.key",
+                ["mpe:MultiSpeakerListener-v0", "mpe:SimpleSpeakerListener-v0"],
+            ),
+            (
                 {"--config": "qmix", "env_args.mpe_climbing_spread_require_overlap": True},
                 "env_args.key",
                 ["mpe:ClimbingSpread-v0", "mpe:SimpleSpread-v0"],
@@ -599,6 +607,10 @@ class TestSearchPreflight(unittest.TestCase):
             self.assertIs(settings["env_args"]["mpe_spread_exclude_self_collisions"], False)
             self.assertIs(settings["env_args"]["mpe_world_comm_food_proximity"], False)
             self.assertIs(settings["env_args"]["mpe_multi_speaker_listener_linear_cutoff"], False)
+            self.assertIs(
+                settings["env_args"]["mpe_multi_speaker_listener_avoid_initial_bonus"],
+                False,
+            )
             self.assertIs(settings["env_args"]["mpe_climbing_spread_require_overlap"], False)
             self.assertIs(settings["env_args"]["mpe_climbing_spread_prefer_shared"], False)
             self.assertIs(settings["env_args"]["mpe_double_spread_unique_agents"], False)
@@ -613,6 +625,7 @@ class TestSearchPreflight(unittest.TestCase):
         self.assertNotIn("mpe_spread_exclude_self_collisions", other["env_args"])
         self.assertNotIn("mpe_world_comm_food_proximity", other["env_args"])
         self.assertNotIn("mpe_multi_speaker_listener_linear_cutoff", other["env_args"])
+        self.assertNotIn("mpe_multi_speaker_listener_avoid_initial_bonus", other["env_args"])
         self.assertNotIn("mpe_climbing_spread_require_overlap", other["env_args"])
         self.assertNotIn("mpe_climbing_spread_prefer_shared", other["env_args"])
         self.assertNotIn("mpe_double_spread_unique_agents", other["env_args"])

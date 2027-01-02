@@ -678,13 +678,14 @@ class TestAlgorithmConfigs(unittest.TestCase):
         """Validate aliases, overrides and independent training consent.
 
         Returns:
-            None. Only the matching reward option is accepted. Proximity
+            None. Only matching reward and reset options are accepted. Proximity
             shaping alone never authorizes a combined objective.
         """
         args = configured_args("qmix", env="gymma", batch_size_run=1)
         spread = "mpe_spread_exclude_self_collisions"
         food = "mpe_world_comm_food_proximity"
         bonus = "mpe_multi_speaker_listener_linear_cutoff"
+        redraw = "mpe_multi_speaker_listener_avoid_initial_bonus"
         overlap = "mpe_climbing_spread_require_overlap"
         shared = "mpe_climbing_spread_prefer_shared"
         unique = "mpe_double_spread_unique_agents"
@@ -695,12 +696,15 @@ class TestAlgorithmConfigs(unittest.TestCase):
             args.env_args["scenario_name"] = "simple_spread"
             with self.assertRaisesRegex(ValueError, unique):
                 validate_algorithm_config(args)
-        args.env_args.update(key="mpe:MultiSpeakerListener-v0", **{bonus: True})
-        validate_algorithm_config(args)
-        args.env_args["key"] = "mpe:SimpleSpeakerListener-v0"
-        with self.assertRaisesRegex(ValueError, bonus):
-            validate_algorithm_config(args)
-        args.env_args[bonus] = False
+        args.env_args["key"] = "mpe:MultiSpeakerListener-v0"
+        for linear, filtered in product((False, True), repeat=2):
+            with mock.patch.dict(args.env_args, {bonus: linear, redraw: filtered}):
+                validate_algorithm_config(args)
+        for field in (bonus, redraw):
+            with mock.patch.dict(args.env_args, {field: True}):
+                args.env_args["key"] = "mpe:SimpleSpeakerListener-v0"
+                with self.assertRaisesRegex(ValueError, field):
+                    validate_algorithm_config(args)
         args.env_args[spread] = True
         for name in ("SimpleSpread", "SimpleSpread-v0", "SimpleSpread-3", "SimpleSpread-8-v0"):
             args.env_args["key"] = f"mpe:{name}"
@@ -723,7 +727,7 @@ class TestAlgorithmConfigs(unittest.TestCase):
             validate_algorithm_config(args)
         args.allow_mpe_combined_reward = True
         validate_algorithm_config(args)
-        for field in (spread, food, bonus, overlap, shared, unique):
+        for field in (spread, food, bonus, redraw, overlap, shared, unique):
             for value in (0, 1, "True", None):
                 with self.subTest(field=field, value=value):
                     with mock.patch.dict(args.env_args, {field: value}):

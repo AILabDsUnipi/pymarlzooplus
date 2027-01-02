@@ -1020,9 +1020,11 @@ class TestParticleActions(unittest.TestCase):
         shared = "mpe_climbing_spread_prefer_shared"
         unique = "mpe_double_spread_unique_agents"
         redraw = "mpe_predator_prey_avoid_initial_capture"
+        bonus = "mpe_multi_speaker_listener_avoid_initial_bonus"
         for scenario, flag in (
             ("simple_spread", spread),
             ("simple_world_comm", food),
+            ("multi_speaker_listener", bonus),
             ("climbing_spread", "mpe_climbing_spread_require_overlap"),
             ("climbing_spread", shared),
             ("simple_doublespread", unique),
@@ -1048,6 +1050,8 @@ class TestParticleActions(unittest.TestCase):
                 expected = sum(rewards)
                 if scenario == "simple_doublespread":
                     expected = direct.reward_callback(direct.agents[0], direct.world)
+                elif scenario == "multi_speaker_listener":
+                    expected = sum(rewards[len(direct.world.listeners) :])
                 elif scenario in ("simple_spread", "climbing_spread"):
                     expected = sum(direct.reward_callback(a, direct.world) for a in direct.agents)
                     self.assertEqual(rewards, [expected] * direct.n)
@@ -1065,6 +1069,8 @@ class TestParticleActions(unittest.TestCase):
                 ("mpe:ClimbingSpread-v0", {shared: True, "scenario_name": "simple_push"}, shared),
                 ("mpe:DoubleSpread-4ag-v0", {unique: 1}, unique),
                 ("mpe:SparsePredatorPrey-v0", {redraw: True}, redraw),
+                ("mpe:SimpleSpeakerListener-v0", {bonus: True}, bonus),
+                ("mpe:MultiSpeakerListener-v0", {bonus: 0}, bonus),
                 ("mpe:CooperativePredatorPrey-v0", {redraw: "False"}, redraw),
                 ("mpe:SimpleSpread-v0", {spread: True, "scenario_name": "simple_push"}, spread),
                 ("mpe:SimpleWorldComm-v0", {food: 1}, food),
@@ -1322,6 +1328,107 @@ class TestParticleActions(unittest.TestCase):
                         for member in (speaker, speaker.goal_a):
                             self.assertAlmostEqual(native.reward_callback(member, world), score)
                             self.assertAlmostEqual(native.info_callback(member, world), score)
+
+    def test_multi_speaker_listener_redraws_whole_layouts_on_initial_bonus(self) -> None:
+        """Match accepted starts to successive native draws at each radius.
+
+        Returns:
+            None. Every reassignment and position matches the first valid draw
+            and both random streams agree on the following episode. Checking a
+            layout leaves the pair reward diagnostic empty.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        name = "multi_speaker_listener"
+        for linear in (False, True):
+            options = {"mpe_multi_speaker_listener_linear_cutoff": linear}
+            with closing(make_env(name, **options)) as original, closing(
+                make_env(name, mpe_multi_speaker_listener_avoid_initial_bonus=True, **options)
+            ) as filtered:
+                reference = original.reward_callback.__self__
+                scenario = filtered.reward_callback.__self__
+                # Counts of rejected layouts on two consecutive resets. Seed 3
+                # starts between the two radii, then twice inside the smaller one.
+                for seed, skips in (
+                    (0, (0, 0)),
+                    (3, (0, 2) if linear else (3, 0)),
+                    (9364, (1, 0)),
+                ):
+                    with self.subTest(linear=linear, seed=seed):
+                        for episode, count in enumerate(skips):
+                            reset_seed = seed if episode == 0 else None
+                            expected, _ = original.reset(seed=reset_seed)
+                            for _ in range(count):
+                                scores = reference.calc_rewards(original.world)
+                                self.assertGreater(max(scores), 0)
+                                expected, _ = original.reset()
+                            actual, _ = filtered.reset(seed=reset_seed)
+                            self.assertIsNone(scenario.pair_rewards)
+                            for got, want in zip(actual, expected):
+                                np.testing.assert_array_equal(got, want)
+                            for got, want in zip(filtered.world.entities, original.world.entities):
+                                np.testing.assert_array_equal(got.state.p_pos, want.state.p_pos)
+                            self.assertEqual(
+                                pickle.dumps(filtered.world.np_random),
+                                pickle.dumps(original.world.np_random),
+                            )
+                            for speaker in filtered.world.speakers:
+                                self.assertLessEqual(scenario.reward(speaker, filtered.world), 0)
+
+    def test_multi_speaker_listener_can_earn_a_bonus_on_the_first_move(self) -> None:
+        """Check Gymma redraws at both cutoffs and then allows an immediate bonus.
+
+        Returns:
+            None. No pair earns a bonus by staying still. One listener can
+            cross the boundary on the first step, even at the time limit.
+        """
+        for linear, seed, listener, action in ((False, 36, 2, 1), (True, 66, 3, 2)):
+            with self.subTest(linear=linear), closing(
+                _GymmaWrapper(
+                    "mpe:MultiSpeakerListener-v0",
+                    seed=9364,
+                    time_limit=1,
+                    benchmark=True,
+                    mpe_multi_speaker_listener_linear_cutoff=linear,
+                    mpe_multi_speaker_listener_avoid_initial_bonus=True,
+                )
+            ) as env:
+                # Seed 9364 needs a redraw under either rule.
+                for start in (9364, seed):
+                    env.reset(seed=start)
+                    self.assertLess(env.step([0] * 8)[0], 0)
+                    self.assertLess(max(env.get_info()["n"]), 0)
+                env.reset(seed=seed)
+                move = [0] * 8
+                move[listener] = action
+                reward, done, info = env.step(move)
+                scores = env.get_info()["n"]
+                self.assertGreater(scores[listener], 9)
+                self.assertAlmostEqual(reward, sum(scores[4:]))
+                self.assertTrue(done)
+                self.assertTrue(info["episode_limit"])
+
+    def test_multi_speaker_listener_limits_rejected_layouts(self) -> None:
+        """Ensure a degenerate layout generator cannot hang a reset.
+
+        Returns:
+            None. A sampler placing every entity at the origin exhausts
+            exactly 64 complete draws. A normal seeded reset still succeeds.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        with closing(
+            make_env("multi_speaker_listener", mpe_multi_speaker_listener_avoid_initial_bonus=True)
+        ) as env:
+            with patch.object(env.world, "np_random") as rng:
+                rng.choice.return_value = env.world.landmarks[0]
+                draws = 64 * len(env.world.entities)
+                rng.uniform.side_effect = [np.zeros(2) for _ in range(draws)]
+                with self.assertRaisesRegex(RuntimeError, "MultiSpeakerListener.*64"):
+                    env.reset()
+                self.assertEqual(rng.uniform.call_count, draws)
+            env.reset(seed=0)
+            self.assertLess(max(env.step([0] * 8)[1]), 0)
 
     def test_multi_speaker_listener_reduces_one_score_per_pair(self) -> None:
         """Check Gymma's pair reductions against the eight native rewards.

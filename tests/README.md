@@ -1187,6 +1187,15 @@ when a caller replaces or disables the post-step hook. Tests interleave
 two worlds and move a target between reward queries. The `pair_rewards`
 diagnostic reads current scores from the last world scored.
 
+MultiSpeakerListener accepts every starting layout by default. With
+`env_args.mpe_multi_speaker_listener_avoid_initial_bonus=True`, it redraws
+all pairings, targets and positions until no listener starts inside its
+assigned bonus radius. The selected cutoff applies on reset and on every
+step. Seed 3 skips three draws at the original radius and accepts the first
+draw at the linear radius. Tests compare both random streams with successive
+unfiltered draws, allow a bonus on the first move and check that 64 invalid
+draws raise an error. Start a new training run when changing this setting.
+
 ClimbingSpread counts an agent on a landmark below twice the larger radius
 (0.30 by default). With `env_args.mpe_climbing_spread_require_overlap=True`,
 the distance must be strictly below the sum of both radii (0.20). Tests

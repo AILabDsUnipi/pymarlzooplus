@@ -556,6 +556,7 @@ class TestReplayCheckpoint(unittest.TestCase):
             ("mpe:SimpleSpread-v0", "mpe_spread_exclude_self_collisions"),
             ("mpe:SimpleWorldComm-v0", "mpe_world_comm_food_proximity"),
             ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_linear_cutoff"),
+            ("mpe:MultiSpeakerListener-v0", "mpe_multi_speaker_listener_avoid_initial_bonus"),
             ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_require_overlap"),
             ("mpe:ClimbingSpread-v0", "mpe_climbing_spread_prefer_shared"),
             ("mpe:DoubleSpread-4ag-v0", "mpe_double_spread_unique_agents"),

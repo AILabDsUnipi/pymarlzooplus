@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 import numpy as np
 
@@ -18,19 +18,29 @@ class Scenario(BaseScenario):
     Args:
         mpe_multi_speaker_listener_linear_cutoff: Use the actual distance
             to determine whether a listener earns its pair a goal bonus.
+        mpe_multi_speaker_listener_avoid_initial_bonus: Redraw layouts with
+            any listener already inside its assigned goal's bonus radius.
     """
 
-    def __init__(self, *, mpe_multi_speaker_listener_linear_cutoff: bool = False) -> None:
-        """Select a bonus rule and initialize the pair score diagnostic.
+    def __init__(
+        self,
+        *,
+        mpe_multi_speaker_listener_linear_cutoff: bool = False,
+        mpe_multi_speaker_listener_avoid_initial_bonus: bool = False,
+    ) -> None:
+        """Select independent bonus and reset rules for this scenario.
 
         Args:
             mpe_multi_speaker_listener_linear_cutoff: True compares lengths.
                 False keeps the original squared-distance comparison.
+            mpe_multi_speaker_listener_avoid_initial_bonus: True rejects starts
+                that earn a bonus under the chosen rule. False accepts every draw.
 
         Returns:
             None. A reward request always uses the supplied world.
         """
         self.linear_cutoff: bool = mpe_multi_speaker_listener_linear_cutoff
+        self.avoid_initial_bonus: bool = mpe_multi_speaker_listener_avoid_initial_bonus
         self._scored_world: Optional[World] = None
 
     def make_world(self) -> World:
@@ -39,6 +49,9 @@ class Scenario(BaseScenario):
         Returns:
             The initialized world. Its bonus rule stays fixed as listeners
             are reassigned on subsequent resets.
+
+        Raises:
+            RuntimeError: No valid initial layout was found within the draw limit.
         """
         world = World()
         # A caller can use the same scenario to evaluate different worlds.
@@ -86,7 +99,6 @@ class Scenario(BaseScenario):
             landmark.color = world.landmark_colors[i]
         # make initial conditions
         self.reset_world(world)
-        self.reset_cached_rewards()
         return world
 
     @property
@@ -123,15 +135,37 @@ class Scenario(BaseScenario):
         self.reset_cached_rewards()
 
     def reset_world(self, world: World) -> None:
-        """Initialize episode positions, velocities, communications, colors, and role-specific
-        goals for this scenario.
+        """Keep the first complete layout that satisfies the selected start rule.
 
         Args:
-            world (World): Particle-world state containing agents, landmarks, dynamics
-                constants, and communication channels.
+            world: Supplies the random stream, entities and goal bonus rule.
 
         Returns:
-            None: Resets positions, velocities, goals, and communications in the existing world.
+            None. Reset clears the score diagnostic without advancing physics.
+
+        Raises:
+            RuntimeError: All 64 draws give at least one pair a starting bonus.
+        """
+        self.reset_cached_rewards()
+        # Redraw assignments as well as positions to sample the original
+        # distribution conditioned on no listener starting inside its goal.
+        for _ in range(64):
+            self._draw_layout(world)
+            if not self.avoid_initial_bonus or not any(
+                self._goal_status(speaker, world)[1] for speaker in world.speakers
+            ):
+                return
+        raise RuntimeError("MultiSpeakerListener drew 64 layouts with an initial goal bonus")
+
+    @staticmethod
+    def _draw_layout(world: World) -> None:
+        """Draw one set of partners, targets and positions in the original order.
+
+        Args:
+            world: Particle world whose random stream advances by one layout.
+
+        Returns:
+            None. Update assignments and colors and clear motion and messages in place.
         """
         listen_inds = list(range(len(world.listeners)))
         world.np_random.shuffle(listen_inds)  # randomize which listener each episode
@@ -152,7 +186,6 @@ class Scenario(BaseScenario):
         for i, landmark in enumerate(world.landmarks):
             landmark.state.p_pos = world.np_random.uniform(-1, +1, world.dim_p)
             landmark.state.p_vel = np.zeros(world.dim_p)
-        self.reset_cached_rewards()
 
     def benchmark_data(self, agent: Agent, world: World) -> float:
         """Report the current pair reward using the same rule as training.
@@ -167,7 +200,26 @@ class Scenario(BaseScenario):
         return self.reward(agent, world)
 
     @staticmethod
-    def _pair_reward(speaker: Agent, world: World) -> float:
+    def _goal_status(speaker: Agent, world: World) -> Tuple[float, bool]:
+        """Use the same strict bonus boundary during reset and scoring.
+
+        Args:
+            speaker: Pair member holding the listener and landmark references.
+            world: Supplies the chosen goal bonus rule.
+
+        Returns:
+            Squared distance to the assigned target and whether the bonus applies.
+        """
+        listener, target = speaker.goal_a, speaker.goal_b
+        distance_sq = np.sum(np.square(listener.state.p_pos - target.state.p_pos))
+        radius = (listener.size + target.size) * 1.5
+        # Square the radius only for the linear rule. The distance cost
+        # and the strict comparison stay identical in both modes.
+        cutoff = radius * radius if world.linear_bonus_cutoff else radius
+        return distance_sq, bool(distance_sq < cutoff)
+
+    @classmethod
+    def _pair_reward(cls, speaker: Agent, world: World) -> float:
         """Score one listener at its assigned landmark.
 
         Args:
@@ -177,13 +229,8 @@ class Scenario(BaseScenario):
         Returns:
             Negative squared distance plus ten strictly inside the cutoff.
         """
-        listener, target = speaker.goal_a, speaker.goal_b
-        distance_sq = np.sum(np.square(listener.state.p_pos - target.state.p_pos))
-        radius = (listener.size + target.size) * 1.5
-        # Square the radius only for the linear rule. The distance cost
-        # and the strict comparison stay identical in both modes.
-        cutoff = radius * radius if world.linear_bonus_cutoff else radius
-        return 10.0 - distance_sq if distance_sq < cutoff else -distance_sq
+        distance_sq, bonus = cls._goal_status(speaker, world)
+        return 10.0 - distance_sq if bonus else -distance_sq
 
     @classmethod
     def calc_rewards(cls, world: World) -> List[float]:

@@ -23,6 +23,8 @@ env_args:
   mpe_world_comm_food_proximity: False
   # MultiSpeakerListener only. Use a distance cutoff for the +10 goal bonus.
   mpe_multi_speaker_listener_linear_cutoff: False
+  # MultiSpeakerListener only. Redraw layouts that already earn a goal bonus.
+  mpe_multi_speaker_listener_avoid_initial_bonus: False
   # ClimbingSpread only. Require agent and landmark disks to overlap for occupancy.
   mpe_climbing_spread_require_overlap: False
   # ClimbingSpread only. Prefer the best landmark occupied by both agents.
