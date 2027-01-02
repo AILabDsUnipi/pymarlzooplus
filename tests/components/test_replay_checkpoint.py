@@ -510,6 +510,39 @@ class TestReplayCheckpoint(unittest.TestCase):
                         load_replay_buffer(self.directory, target, self.args)
                     self.assertEqual(target.episodes_in_buffer, 0)
 
+    def test_multi_speaker_listener_replay_uses_the_effective_pair_reduction(self) -> None:
+        """Honor a scenario override and reject rewards from a different scale.
+
+        Returns:
+            None. Only the matching reduction loads the stored episode.
+            A previous per-agent sum fails before any replay insertion.
+        """
+        self.args.env_args = dict(
+            key="mpe:SimpleSpread-3-v0",
+            scenario_name="multi_speaker_listener",
+            reward_scalarisation="sum",
+        )
+        replay = self._uniform_buffer()
+        replay.insert_episode_batch(self.batch)
+        save_replay_buffer(self.directory, replay, self.args)
+        self.assertTrue(load_replay_buffer(self.directory, self._uniform_buffer(), self.args))
+        path = Path(self.directory) / "replay_buffer.npz"
+        with np.load(path, allow_pickle=False) as archive:
+            contents = dict(archive)
+        metadata = json.loads(contents["metadata"].item())
+        target = self._uniform_buffer()
+        with mock.patch.dict(self.args.env_args, reward_scalarisation="mean"):
+            with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+                load_replay_buffer(self.directory, target, self.args)
+        self.assertEqual(target.episodes_in_buffer, 0)
+
+        metadata["schema"]["environment"]["reward_scalarisation"] = "sum"
+        contents["metadata"] = np.asarray(json.dumps(metadata))
+        np.savez(path, **contents)
+        with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+            load_replay_buffer(self.directory, target, self.args)
+        self.assertEqual(target.episodes_in_buffer, 0)
+
     def test_replay_retains_the_selected_mpe_reward_rule(self) -> None:
         """Keep old replay usable while protecting rewards and starting layouts.
 

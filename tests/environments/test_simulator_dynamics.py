@@ -1317,14 +1317,76 @@ class TestParticleActions(unittest.TestCase):
                     total, _, _ = env.step([0] * env.n_agents)
                     threshold = 0.1725 if enabled else np.sqrt(0.1725)
                     scores = [(10 if d < threshold else 0) - d * d for d in distances]
-                    self.assertAlmostEqual(total, 2 * sum(scores))
+                    self.assertAlmostEqual(total, sum(scores))
                     for speaker, score in zip(world.speakers, scores):
                         for member in (speaker, speaker.goal_a):
                             self.assertAlmostEqual(native.reward_callback(member, world), score)
                             self.assertAlmostEqual(native.info_callback(member, world), score)
 
+    def test_multi_speaker_listener_reduces_one_score_per_pair(self) -> None:
+        """Check Gymma's pair reductions against the eight native rewards.
+
+        Returns:
+            None. Equal scores from different pairs still contribute separately.
+            Resetting assignments leaves one score per speaker, and benchmarks
+            retain both members' rewards under either registration.
+        """
+        from pymarlzooplus.envs.multiagent_particle_envs.make_env import make_env
+
+        override = {"scenario_name": "multi_speaker_listener"}
+        idle = [0] * 8
+        for key, options in (
+            ("mpe:MultiSpeakerListener-v0", {}),
+            ("mpe:SimpleReference-v0", override),
+        ):
+            for mode in ("sum", "mean"):
+                with self.subTest(key=key, mode=mode), closing(
+                    make_env("multi_speaker_listener", benchmark=True)
+                ) as direct, closing(
+                    _GymmaWrapper(key, reward_scalarisation=mode, benchmark=True, **options)
+                ) as wrapped:
+                    assignments = set()
+                    for seed in (13, 29):
+                        direct.reset(seed=seed)
+                        wrapped.reset(seed=seed)
+                        assignments.add(tuple(a.speak_ind for a in direct.world.listeners))
+                        for distances in ((0, 1, 1, 1), (0, 0, 0, 0), (0, 0.5, 0.75, 1)):
+                            for world in (direct.world, wrapped.original_env.unwrapped.world):
+                                for speaker, distance in zip(world.speakers, distances):
+                                    speaker.goal_b.state.p_pos[:] = 0
+                                    speaker.goal_a.state.p_pos[:] = (distance, 0)
+                            scores = [10.0 if d == 0 else -(d * d) for d in distances]
+                            copies = [scores[a.speak_ind] for a in direct.world.listeners]
+                            _, rewards, _, _, info = direct.step(idle)
+                            self.assertEqual(rewards, copies + scores)
+                            self.assertEqual(info["n"], rewards)
+                            expected = sum(scores) if mode == "sum" else sum(scores) / len(scores)
+                            self.assertEqual(wrapped.step(idle)[0], expected)
+                            self.assertEqual(wrapped.get_info()["n"], rewards)
+                    self.assertEqual(len(assignments), 2)
+
+    def test_multi_speaker_listener_custom_rewards_remain_per_agent(self) -> None:
+        """Keep custom callbacks independent of the built-in pair assignment.
+
+        Returns:
+            None. All eight distinct payoffs contribute to either reduction.
+        """
+        key = "mpe:MultiSpeakerListener-v0"
+        for mode, expected in (("sum", 36), ("mean", 4.5)):
+            callback = Mock(side_effect=range(1, 9))
+            with self.subTest(mode=mode), closing(
+                _GymmaWrapper(key, reward_scalarisation=mode, reward_callback=callback)
+            ) as wrapped:
+                wrapped.reset()
+                self.assertEqual(wrapped.step([0] * 8)[0], expected)
+                self.assertEqual(callback.call_count, 8)
+
     def test_shared_rewards_are_recomputed_after_motion(self) -> None:
-        """The two copies of each pair reward must reflect the current positions."""
+        """Check that the sum of pair rewards tracks the current positions.
+
+        Returns:
+            None. Consecutive movements change the score on every step.
+        """
         wrapper = _GymmaWrapper(key="mpe:MultiSpeakerListener-v0", seed=29)
         self.addCleanup(wrapper.close)
         wrapper.reset()
@@ -1333,7 +1395,7 @@ class TestParticleActions(unittest.TestCase):
         rewards = []
         for _ in range(3):
             reward, _, _ = wrapper.step([1] * wrapper.n_agents)
-            self.assertAlmostEqual(reward, 2 * sum(scenario.calc_rewards(native.world)))
+            self.assertAlmostEqual(reward, sum(scenario.calc_rewards(native.world)))
             rewards.append(reward)
         self.assertEqual(len(set(rewards)), 3)
 

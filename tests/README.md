@@ -1170,6 +1170,14 @@ at the same position still collide and benchmark counts follow the reward.
 With `env_args.mpe_world_comm_food_proximity=True`, SimpleWorldComm subtracts
 0.05 times the distance to the nearest food from the prey reward. The default
 adds it. Tests isolate the distance term from capture, food and boundary events.
+
+Gymma counts each MultiSpeakerListener pair once, using its speaker's reward.
+With scores of +10, -1, -1 and -1, `sum` gives 7 and `mean` gives 1.75.
+Tests check reassigned partners, equal scores across pairs and scenario overrides.
+Standalone MPE and benchmark data still expose all eight rewards. Custom callbacks
+retain per-agent reduction. Model and replay checkpoints record the pair reduction
+so training cannot mix the old doubled sum with current rewards.
+
 MultiSpeakerListener keeps the original bonus cutoff near 0.4153 by default.
 With `env_args.mpe_multi_speaker_listener_linear_cutoff=True`, the +10 bonus
 applies strictly below 1.5 times the combined radii (0.1725 with the bundled

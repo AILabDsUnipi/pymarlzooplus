@@ -80,7 +80,7 @@ def mpe_scenario(key: str, options: Dict[str, Any]) -> Optional[str]:
 
 
 def mpe_team_score_units(scenario: Optional[str], options: Dict[str, Any]) -> Optional[str]:
-    """Resolve how a built-in particle scenario supplies one Gymma team score.
+    """Resolve which rewards contribute to a built-in particle task's Gymma score.
 
     Args:
         scenario: Effective scenario after applying registration overrides.
@@ -88,8 +88,8 @@ def mpe_team_score_units(scenario: Optional[str], options: Dict[str, Any]) -> Op
 
     Returns:
         The units of a global callback, "team_total" for a sum of individual
-        payoffs, or None for normal vector reduction. Replacement callbacks
-        keep the native contract even if their values coincide.
+        payoffs, "pair" for one score per speaker-listener pair, or None for
+        normal vector reduction. Replacement callbacks keep the native contract.
     """
     if "reward_callback" in options:
         return None
@@ -99,6 +99,8 @@ def mpe_team_score_units(scenario: Optional[str], options: Dict[str, Any]) -> Op
         return "negative_squared_distance"
     if scenario in ("climbing_spread", "simple_spread", "simple_reference"):
         return "team_total"
+    if scenario == "multi_speaker_listener":
+        return "pair"
     return None
 
 
@@ -534,7 +536,11 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
     key = settings.get("key")
     if env == "gymma" and isinstance(key, str):
         team_units = mpe_team_score_units(mpe_scenario(key, settings), settings)
-        if team_units is not None:
+        if team_units == "pair":
+            # The reduction still matters. A previous per-agent sum counted
+            # both members and cannot be mixed with a sum over pairs.
+            settings["reward_scalarisation"] = "pair_" + settings.get("reward_scalarisation", "sum")
+        elif team_units is not None:
             # Identify the scalar independently of the configured reduction.
             # This also separates new runs from old vector-based checkpoints.
             settings["reward_scalarisation"] = team_units

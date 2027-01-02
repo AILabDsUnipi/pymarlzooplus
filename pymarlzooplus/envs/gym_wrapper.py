@@ -507,7 +507,8 @@ class _GymmaWrapper(MultiAgentEnv):
             selection to the underlying environment or generator. Defaults to ``1``.
         render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
             plotting behavior. Defaults to ``False``.
-        reward_scalarisation: How to reduce per-agent rewards, either sum or mean.
+        reward_scalarisation: Sum or average rewards over agents, or over pairs
+            for the built-in MultiSpeakerListener reward.
         msg_bits: Number of binary digits sent per robot per step in RWARE.
             Zero preserves the native discrete action space.
         lbf_action_mask: "all" follows EPyMARL. "native" offers only commands
@@ -568,8 +569,9 @@ class _GymmaWrapper(MultiAgentEnv):
                 selection to the underlying environment or generator. Defaults to ``1``.
             render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
                 plotting behavior. Defaults to ``False``.
-            reward_scalarisation: Sum per-agent rewards by default, or use their
-                arithmetic mean. This wrapper consumes the option before gym.make.
+            reward_scalarisation: Sum rewards by default, or use their arithmetic
+                mean. MultiSpeakerListener contributes one score per pair. This
+                wrapper consumes the option before gym.make.
             msg_bits: RWARE communication width. With positive widths each
                 robot chooses one of 5 * 2**msg_bits command/message pairs.
             lbf_action_mask: Availability mode used for sampling and rollout
@@ -681,7 +683,14 @@ class _GymmaWrapper(MultiAgentEnv):
         with make_gym_env(key, **kwargs) as self.original_env:
             backend = self.original_env
             team_units = mpe_team_score_units(scenario, kwargs)
-            if team_units == "team_total":
+            self._speaker_indices: Tuple[int, ...] = ()
+            if team_units == "pair":
+                # Partner assignments shuffle on reset, but each speaker keeps
+                # its policy slot and represents exactly one current pair.
+                self._speaker_indices = tuple(
+                    i for i, agent in enumerate(backend.unwrapped.agents) if not agent.listener
+                )
+            elif team_units == "team_total":
                 # Keep every agent's contribution but skip MPE's broadcast.
                 backend.unwrapped.return_team_total = True
             elif team_units is not None:
@@ -739,8 +748,9 @@ class _GymmaWrapper(MultiAgentEnv):
         EPyMARL's Gymma wrapper sums per-agent rewards by default and offers
         their arithmetic mean. Built-in collaborative MPE tasks supply a
         scalar from either a global callback or a sum of individual payoffs.
-        Equal vector entries alone cannot identify a team score, so vectors
-        always use the configured reduction.
+        MultiSpeakerListener gives each pair's score to both members. Reduce
+        just the speaker entries so distinct pairs with equal scores still
+        contribute independently. Custom callbacks keep every agent's entry.
 
         Args:
             reward: A real team scalar, including a zero-dimensional NumPy
@@ -762,6 +772,9 @@ class _GymmaWrapper(MultiAgentEnv):
             count = len(reward)
             if not count or count != self.n_agents:
                 raise ValueError(f"Unexpected Gymma reward shape ({count},)")
+            if self._speaker_indices:
+                reward = [reward[i] for i in self._speaker_indices]
+                count = len(reward)
             # Match ndarray.tolist() for lists of NumPy scalars. In particular,
             # adding two int8 rewards in their original dtype can wrap around.
             reward = sum(
@@ -788,7 +801,8 @@ class _GymmaWrapper(MultiAgentEnv):
 
         Returns:
             Team reward, stop flag and episode_limit metadata for truncation-only
-            endings. Only per-agent rewards use the configured sum or mean.
+            endings. The configured sum or mean applies to individual agents
+            or speaker-listener pairs. Scalar scores pass through unchanged.
 
         Raises:
             ValueError: Invalid joint action or a reward with the wrong shape.

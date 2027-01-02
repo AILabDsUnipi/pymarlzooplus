@@ -8,14 +8,17 @@ env_args:
   # RWARE v2 and LBF v3. Collecting all food is terminal even at the LBF limit.
   time_limit: 50  # LBF allows at most 50 steps. Override for RWARE or MPE as shown below.
   render: False  # Render the environment. Options: true, false
-  # Apply to per-agent rewards before logging returns or storing transitions.
-  # "sum" (EPyMARL default) adds all entries. "mean" divides that sum by the
-  # agent count. A scalar team reward passes through unchanged in both modes.
+  # Apply before logging returns or storing transitions. For per-agent rewards,
+  # "sum" (EPyMARL default) adds the entries and "mean" takes their average.
+  # A scalar team reward passes through unchanged in both modes.
   # ClimbingSpread, SimpleSpread (all sizes) and SimpleReference sum each
   # agent's payoff once. Two +5 payoffs give +10 in both modes.
   # DoubleSpread uses the occupancy count. SimpleSpeakerListener uses minus
   # the squared listener-to-goal distance, so distance 1 gives -1 in both modes.
   # Start fresh for these five tasks if the run used repeated reward vectors.
+  # MultiSpeakerListener uses one score per pair. Four +10 pairs give 40
+  # with "sum" and 10 with "mean". Start fresh after switching from agent
+  # to pair rewards. The standalone MPE API still rewards both members.
   # Keep the mode fixed on resume for vector rewards in LBF, RWARE and other MPE tasks.
   reward_scalarisation: "sum"  # Options: sum, mean
   # SimpleSpread only, including numbered teams. By default each agent

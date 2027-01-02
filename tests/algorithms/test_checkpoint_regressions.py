@@ -263,6 +263,30 @@ class TestCheckpointRegressions(unittest.TestCase):
                             learner.load_models(directory)
                         read.assert_not_called()
 
+    def test_multi_speaker_listener_checkpoint_requires_the_same_pair_reduction(self) -> None:
+        """Prevent training on a different scale after restoring a model.
+
+        Returns:
+            None. Restoring the same mode succeeds. A change of mode or
+            a former per-agent sum fails before PyTorch reads any tensors.
+        """
+        options = dict(key="mpe:MultiSpeakerListener-v0", reward_scalarisation="sum")
+        args, _, learner, _ = rollout("qmix", env="gymma", env_args=options)
+        with tempfile.TemporaryDirectory() as directory:
+            learner.save_models(directory)
+            learner.load_models(directory)
+            path = Path(directory) / "checkpoint_metadata.json"
+            metadata = json.loads(path.read_text())
+            with mock.patch.object(torch, "load", wraps=torch.load) as read:
+                with mock.patch.dict(args.env_args, reward_scalarisation="mean"):
+                    with self.assertRaisesRegex(ValueError, "env_args.reward_scalarisation"):
+                        learner.load_models(directory)
+                metadata["env_args"]["reward_scalarisation"] = "sum"
+                path.write_text(json.dumps(metadata))
+                with self.assertRaisesRegex(ValueError, "env_args.reward_scalarisation"):
+                    learner.load_models(directory)
+                read.assert_not_called()
+
     def test_updet_climbing_spread_checkpoint_requires_the_same_identities(self) -> None:
         """Validate landmark embedding compatibility before loading tensors.
 
