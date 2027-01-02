@@ -146,6 +146,61 @@ class TestBoxPushingSeeding(unittest.TestCase):
         environment.reset(seed=1)
         self.assertEqual(agent_layout(environment), expected)
 
+    def test_initial_cell_opt_in_reads_the_starting_board_without_a_step(self) -> None:
+        """Check seeded first views against real observations after a stationary action.
+
+        Returns:
+            None. The default reports empty space. The opt-in shows the cell
+            ahead in each observation and the centralized state. Both keep
+            the same positions, random stream and complete one-step budget.
+        """
+        key = "BoxPushing-6x6-2a-v0"
+        original = _BoxPushingWrapper(key=key, time_limit=1)
+        self.addCleanup(original.close)
+        observed = _BoxPushingWrapper(key=key, time_limit=1, observe_initial_cell=True)
+        self.addCleanup(observed.close)
+        reference = original.original_env.unwrapped
+        native = observed.original_env.unwrapped
+        # A wall, the other player, the large box and a small box respectively.
+        for seed, agent, feature in ((0, 1, 3), (1, 0, 4), (36, 1, 1), (79, 0, 0)):
+            with self.subTest(seed=seed):
+                initial, _ = original.reset(seed=seed)
+                obs, state = observed.reset(seed=seed)
+                np.testing.assert_array_equal(initial, [[0, 0, 1, 0, 0]] * 2)
+                np.testing.assert_array_equal(obs[agent], np.eye(5)[feature])
+                np.testing.assert_array_equal(state, np.concatenate(obs))
+                np.testing.assert_array_equal(native.old_observations, obs)
+                self.assertEqual(agent_layout(native), agent_layout(reference))
+                self.assertEqual(native.count_step, 0)
+                self.assertEqual(
+                    native.np_random.bit_generator.state,
+                    reference.np_random.bit_generator.state,
+                )
+                expected = (-0.1, True, {"episode_limit": True})
+                self.assertEqual(original.step([3, 3]), expected)
+                np.testing.assert_array_equal(original.get_obs(), obs)
+                self.assertEqual(observed.step([3, 3]), expected)
+                np.testing.assert_array_equal(observed.get_obs(), obs)
+        observed.reset(seed=0)
+        self.assertEqual(observed.step([3, 0]), (-5.1, True, {"episode_limit": True}))
+
+    def test_initial_cell_setting_requires_a_boolean_and_keeps_fixed_layouts(self) -> None:
+        """Check the standalone setting without a Gymnasium adapter.
+
+        Returns:
+            None. Invalid values fail immediately. A fixed layout starts with
+            clear cells in either mode and keeps its first action available.
+        """
+        for invalid in (0, 1, None, "False"):
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "initial_cell"):
+                BoxPushing(2, (6, 6), observe_initial_cell=invalid)
+        for enabled in (False, True):
+            env = BoxPushing(2, (6, 6), random_init=False, observe_initial_cell=enabled)
+            self.addCleanup(env.close)
+            obs, _ = env.reset(seed=0)
+            np.testing.assert_array_equal(obs, [[0, 0, 1, 0, 0]] * 2)
+            self.assertEqual(env.count_step, 0)
+
     def test_seed_one_agents_can_move_in_registered_task(self) -> None:
         """Exercise the formerly trapped second agent through real wrapper actions.
 

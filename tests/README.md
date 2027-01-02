@@ -1303,6 +1303,14 @@ interleaved environments, and independence from global NumPy draws. Fixed agent
 and box layouts remain unchanged. Paired wrapper rollouts must reproduce exact
 agent coordinates and orientations, observations, states, rewards, and endings.
 
+The default initial observation reports an empty cell ahead for both agents.
+With `env_args.observe_initial_cell=True`, the first observation and centralized
+state use the normal cell sensor. Seeds 0, 1, 36 and 79 expose a wall, a
+teammate, the large box and a small box respectively. A stationary first
+action on the original task produces the same view. The opt-in takes no
+action, uses no time or random draws, and leaves later transitions unchanged.
+Keep this setting fixed when resuming training or restoring replay.
+
 Box Pushing computes one team score and returns it to both agents. The wrapper
 counts it once. Fixed layouts check an idle step (−0.1), one or two wall
 collisions (−5.1 or −10.1), one or two small deliveries (9.9 or 19.9), and

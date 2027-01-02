@@ -85,8 +85,7 @@ class _BoxPushingWrapper(MultiAgentEnv):
             truncated. Defaults to ``500``.
         render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
             plotting behavior. Defaults to ``False``.
-        kwargs (Any): Additional named options forwarded to the wrapped implementation or
-            configuration builder.
+        kwargs: Simulator options, including random_init and observe_initial_cell.
     """
 
     def __init__(
@@ -110,16 +109,15 @@ class _BoxPushingWrapper(MultiAgentEnv):
                 truncated. Defaults to ``500``.
             render (bool): Whether to enable the named diagnostic, rendering, recomputation, or
                 plotting behavior. Defaults to ``False``.
-            kwargs (Any): Additional named options forwarded to the wrapped implementation or
-                configuration builder.
+            kwargs: Simulator options, including random_init and observe_initial_cell.
 
         Returns:
             None. Owns the Gymnasium environment until close. If setup fails,
             the backend is closed before the original exception propagates.
 
         Raises:
-            ValueError: The episode budget is invalid or the task ID is already
-                registered with different settings.
+            ValueError: The episode budget or initial observation setting is
+                invalid, or the task ID is registered with different settings.
         """
 
         super().__init__(seed=seed)

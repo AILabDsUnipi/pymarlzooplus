@@ -417,7 +417,7 @@ class TestCheckpointRegressions(unittest.TestCase):
                     )
 
     def test_mpe_reward_changes_require_a_new_training_run(self) -> None:
-        """Check model compatibility with historical rewards and reset rules.
+        """Check model compatibility with rewards, layouts and first observations.
 
         Returns:
             None. Disabled options match historical checkpoints. Changing
@@ -456,8 +456,9 @@ class TestCheckpointRegressions(unittest.TestCase):
             ("mpe:SimpleWorldComm-v0", "mpe_world_comm_avoid_positive_start"),
             ("mpe:SparsePredatorPrey-v0", "mpe_sparse_predator_prey_avoid_initial_capture"),
             ("CaptureTarget-6x6-1t-2a-v0", "avoid_initial_capture"),
+            ("BoxPushing-6x6-2a-v0", "observe_initial_cell"),
         ):
-            env = "gymma" if key.startswith("mpe:") else "capturetarget"
+            env = "gymma" if key.startswith("mpe:") else key.partition("-")[0].lower()
             settings = {"key": key}
             if env == "gymma":
                 settings["reward_scalarisation"] = "sum"

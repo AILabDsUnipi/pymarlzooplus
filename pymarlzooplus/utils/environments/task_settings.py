@@ -620,6 +620,8 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
         settings["reward_scalarisation"] = "team_score"
     if env == "capturetarget" and settings.get("avoid_initial_capture") is False:
         del settings["avoid_initial_capture"]
+    if env == "boxpushing" and settings.get("observe_initial_cell") is False:
+        del settings["observe_initial_cell"]
     if settings.get("trainable_cnn"):
         # A policy CNN receives pixels and never consumes the frozen encoder.
         settings.pop("image_encoder", None)

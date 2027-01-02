@@ -41,6 +41,8 @@ class BoxPushing(gym.Env):
             stopping rule. Defaults to ``60``.
         random_init (bool): Whether to randomize the corresponding initial layout or player
             state. Defaults to ``True``.
+        observe_initial_cell: Show the cell ahead at reset. The default supplies
+            the original empty indicator to both agents.
         args (Any): Additional positional arguments forwarded to the wrapped implementation.
             Accepted for interface compatibility; this implementation does not read it
             directly.
@@ -65,6 +67,7 @@ class BoxPushing(gym.Env):
         terminate_step: int = 60,
         random_init: bool = True,
         *args: Any,
+        observe_initial_cell: bool = False,
         **kwargs: Any,
     ) -> None:
         """Initialize the configured object state and dimensions.
@@ -80,6 +83,8 @@ class BoxPushing(gym.Env):
                 stopping rule. Defaults to ``60``.
             random_init (bool): Whether to randomize the corresponding initial layout or player
                 state. Defaults to ``True``.
+            observe_initial_cell: Use the normal cell sensor before the first
+                action. False keeps the original empty indicator at reset.
             args (Any): Additional positional arguments forwarded to the wrapped implementation.
                 Accepted for interface compatibility; this implementation does not read it
                 directly.
@@ -89,10 +94,16 @@ class BoxPushing(gym.Env):
 
         Returns:
             None: Initializes the instance in place.
+
+        Raises:
+            ValueError: The initial observation setting is not a boolean.
         """
 
         # Establish resource ownership before task validation or allocation can fail.
         self.viewer: Optional[rendering.Viewer] = None
+        if type(observe_initial_cell) is not bool:
+            raise ValueError("env_args.observe_initial_cell must be a boolean")
+        self.observe_initial_cell: bool = observe_initial_cell
         self.n_agent = n_agent
 
         # "move forward, turn left, turn right, stay"
@@ -244,6 +255,8 @@ class BoxPushing(gym.Env):
             Tuple[ndarray, Dict[str, Any]]: Initial float64 local observations of shape (2, 5)
                 and an empty info dictionary. Random starts advance the environment generator;
                 fixed agent and box placements are independent of seed choice.
+                With observe_initial_cell enabled the first observation reads
+                the starting layout without consuming a step or another draw.
 
         Raises:
             AssertionError: options is not None.
@@ -374,26 +387,28 @@ class BoxPushing(gym.Env):
         """Encode the cell directly ahead of each agent as small box, large box, empty, wall, or
         teammate.
 
-        The first observation after reset is the implementation's fixed empty-front indicator;
-        later observations reflect the current positions and orientations.
+        By default each agent receives the empty indicator at reset. With
+        observe_initial_cell enabled, reset and subsequent steps both use
+        the current positions and orientations.
 
         Args:
             debug (bool): Whether to enable the named diagnostic, rendering, recomputation, or
                 plotting behavior. Defaults to ``False``.
 
         Returns:
-            ndarray: Encode the cell directly ahead of each agent as small box, large box,
-                empty, wall, or teammate.
+            Two five-feature rows, cached as old_observations. Reading the
+            cells does not move entities or advance the episode budget.
         """
 
         if self.t == 0:
-            obs = np.zeros(self.obs_size[0])
-            obs[2] = 1.0
+            # Only the first observation can use the empty indicator. The
+            # episode clock is count_step and advances exclusively in step.
             self.t = 1
-            observations = np.array([obs, obs])
-            self.old_observations = observations
-
-            return observations
+            if not self.observe_initial_cell:
+                observations = np.zeros((2, self.obs_size[0]))
+                observations[:, 2] = 1.0
+                self.old_observations = observations
+                return observations
 
         if debug:
             print("")
