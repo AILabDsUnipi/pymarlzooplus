@@ -1290,6 +1290,12 @@ interleaved environments, and independence from global NumPy draws. Fixed agent
 and box layouts remain unchanged. Paired wrapper rollouts must reproduce exact
 agent coordinates and orientations, observations, states, rewards, and endings.
 
+Box Pushing computes one team score and returns it to both agents. The wrapper
+counts it once. Fixed layouts check an idle step (−0.1), one or two wall
+collisions (−5.1 or −10.1), one or two small deliveries (9.9 or 19.9), and
+the joint push of the large box (99.9). A delivery on the last allowed step
+still ends the task. The standalone simulator continues to return both copies.
+
 Random columns span the configured width, with cell centers from `0.5` through
 `width - 0.5`; the bottom three starting rows are unchanged. Bounds regressions
 check construction plus 1,000 seeds and their next unseeded resets on 4x4, 6x6,
@@ -1411,6 +1417,15 @@ agents and the target when all three already share a cell. It consumes
 observation flicker on rejected layouts so seed 935 matches the second
 unfiltered reset in either encoding. Seed 14 keeps one agent on target.
 The default keeps all starts. The first move can still win the game.
+
+At seed 34 with movement noise disabled, actions `[0, 1]` capture the target.
+The native result is `[1.0, 1.0]` and the wrapper records 1.0. Without a
+capture the reward stays zero, including on a timeout.
+
+Capture Target and Box Pushing record `team_score` in the model and replay
+metadata under `reward_scalarisation`. Both wrappers always use this scale.
+Runs that summed the two copies need fresh training. The checkpoint tests
+verify that an old model or replay cannot silently resume on the new scale.
 
 The regressions check both noise sources separately and together, both observation
 encodings, random and evasive target policies, interleaved environments, unrelated

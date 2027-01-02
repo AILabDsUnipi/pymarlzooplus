@@ -510,6 +510,39 @@ class TestReplayCheckpoint(unittest.TestCase):
                         load_replay_buffer(self.directory, target, self.args)
                     self.assertEqual(target.episodes_in_buffer, 0)
 
+    def test_shared_team_score_replay_rejects_doubled_rewards(self) -> None:
+        """Keep old Capture Target and Box Pushing rewards out of new replay.
+
+        Returns:
+            None. Current replay restores the episode. Removing the score
+            marker recreates the old schema and fails before insertion.
+        """
+        replay = self._uniform_buffer()
+        replay.insert_episode_batch(self.batch)
+        path = Path(self.directory) / "replay_buffer.npz"
+        for env, key in (
+            ("capturetarget", "CaptureTarget-6x6-1t-2a-v0"),
+            ("boxpushing", "BoxPushing-6x6-2a-v0"),
+        ):
+            with self.subTest(env=env):
+                self.args.env = env
+                self.args.env_args = {"key": key}
+                save_replay_buffer(self.directory, replay, self.args)
+                restored = self._uniform_buffer()
+                self.assertTrue(load_replay_buffer(self.directory, restored, self.args))
+                self.assertEqual(restored.episodes_in_buffer, replay.episodes_in_buffer)
+                with np.load(path, allow_pickle=False) as archive:
+                    contents = dict(archive)
+                metadata = json.loads(contents["metadata"].item())
+                settings = metadata["schema"]["environment"]
+                self.assertEqual(settings.pop("reward_scalarisation"), "team_score")
+                contents["metadata"] = np.asarray(json.dumps(metadata))
+                np.savez(path, **contents)
+                target = self._uniform_buffer()
+                with self.assertRaisesRegex(ValueError, "Incompatible replay"):
+                    load_replay_buffer(self.directory, target, self.args)
+                self.assertEqual(target.episodes_in_buffer, 0)
+
     def test_multi_speaker_listener_replay_uses_the_effective_pair_reduction(self) -> None:
         """Honor a scenario override and reject rewards from a different scale.
 

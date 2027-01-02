@@ -15,6 +15,9 @@ learner_log_interval: 10000
 t_max: 20050000
 
 # Box Pushing
+# The wrapper counts the team score once. Each step costs 0.1, each collision
+# costs 5, and a delivery earns 10 per small box or 100 for the large box.
+# Start a fresh run if your previous run summed the two copies of this score.
 # https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/box_pushing.py
 # args: key, seed, time_limit=60, random_init=False
 # RUN: python3 pymarlzooplus/main.py --config=qmix --env-config=boxpushing with env_args.key="BoxPushing-6x6-2a-v0" env_args.time_limit=60

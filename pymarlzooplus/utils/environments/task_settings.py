@@ -604,6 +604,10 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
                 settings.pop("normalised_coordinates", None)
         elif key.startswith("lbforaging:Foraging-grid-"):
             settings.setdefault("grid_observation", True)
+    if env in ("capturetarget", "boxpushing"):
+        # Older runs summed the two copies and had no reward marker.
+        # Record the effective units only in model and replay metadata.
+        settings["reward_scalarisation"] = "team_score"
     if env == "capturetarget" and settings.get("avoid_initial_capture") is False:
         del settings["avoid_initial_capture"]
     if settings.get("trainable_cnn"):

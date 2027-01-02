@@ -11,6 +11,7 @@ from pymarlzooplus.utils.environments.episode_utils import (
     apply_time_limit,
     checked_time_limit,
     episode_end_info,
+    shared_team_score,
 )
 from pymarlzooplus.utils.media.rendering_utils import display_available
 
@@ -216,23 +217,24 @@ class _CaptureTargetWrapper(MultiAgentEnv):
     def step(
         self,
         actions: Union[int, Sequence[int], ndarray, Tensor],
-    ) -> Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]:
-        """Apply joint actions and return (team_reward, done, info).
+    ) -> Tuple[float, bool, Dict[str, bool]]:
+        """Advance both agents and count the capture score once.
 
-        Refresh cached observations for subsequent get_obs/get_state calls. Rewards are
-        converted to the cooperative scalar interface expected by PyMARL runners.
+        The simulator gives each agent a copy of the complete team score.
+        Cache the resulting observations for get_obs and get_state.
 
         Args:
             actions: One discrete index per agent in policy order. A trailing
                 singleton action axis is allowed.
 
         Returns:
-            Tuple[Union[float, Sequence[float]], Union[bool, Sequence[bool]], Dict[str, Any]]: Team
-                reward and terminal flag in cooperative mode, or per-agent rewards/flags where
-                supported, followed by ``episode_limit`` metadata for truncation-only endings.
+            The team earns one point for a joint capture and zero otherwise.
+            The stop flag includes timeouts. ``episode_limit`` is true only
+            for a timeout without task completion.
 
         Raises:
-            ValueError: The joint action has the wrong size or an invalid index.
+            ValueError: An action is invalid or the backend reward copies disagree
+                in number or value.
         """
 
         if self.render_bool is True:
@@ -240,19 +242,15 @@ class _CaptureTargetWrapper(MultiAgentEnv):
 
         actions = self._discrete_actions(actions)
 
-        # Make the environment step
         self._obs, rewards, done, info = self._env.step(actions)
-        # From numpy to tuple
         self._obs = tuple(self._obs)
-
-        # Add all rewards together. 'rewards' is a list
-        rewards = sum(rewards)
+        reward = shared_team_score(rewards, self.n_agents)
 
         done = all(done) if isinstance(done, (list, tuple)) else bool(done)
         # Truncations stop collection while preserving the learner bootstrap value.
         truncated = info["TimeLimit.truncated"]
         self._info = info
-        return float(rewards), done, episode_end_info(done and not truncated, truncated)
+        return reward, done, episode_end_info(done and not truncated, truncated)
 
     def get_obs(self) -> Union[ndarray, Sequence[ndarray]]:
         """Return the current observations in the environment's agent order.

@@ -96,6 +96,30 @@ def apply_time_limit(
     return observation, reward, done, info
 
 
+def shared_team_score(rewards: Sequence[float], n_agents: int) -> float:
+    """Read one score from backends that explicitly repeat it for every agent.
+
+    Capture Target and Box Pushing compute the score before copying it.
+    Other tasks can have equal individual rewards that still add together.
+
+    Args:
+        rewards: Native vector of identical copies in agent order.
+        n_agents: Number of participants in the joint transition.
+
+    Returns:
+        The original team score in simulator units.
+
+    Raises:
+        ValueError: A copy is missing, extra or different from the first.
+    """
+    if n_agents < 1 or len(rewards) != n_agents:
+        raise ValueError(f"Expected one team score per agent, got {len(rewards)} for {n_agents}")
+    score = rewards[0]
+    if any(value != score for value in rewards[1:]):
+        raise ValueError("Expected identical copies of the team score")
+    return float(score)
+
+
 def episode_end_info(terminated: bool, truncated: bool) -> Dict[str, bool]:
     """Translate team-level episode endings to the existing PyMARL runner contract.
 

@@ -117,8 +117,9 @@ class EndingBackend(gym.Env):
             actions: Two legal action indices; action choice does not affect the ending.
 
         Returns:
-            Tuple: A four/five-item Gym transition with final observations and a
-            team reward of one. Native diagnostics include a marker to test ownership.
+            Tuple: A four/five-item Gym transition with final observations and
+            two 0.5 rewards or a scalar 1.0 for Overcooked. Each adapter applies
+            its own scoring rule. Diagnostics include a marker to test ownership.
         """
         assert not self.ended, "A completed backend was stepped again"
         assert len(actions) == 2 and all(0 <= int(action) < 3 for action in actions)

@@ -30,6 +30,9 @@ class TestEnvironmentEndings(unittest.TestCase):
             terminal/cap events, and ordinary continuing transitions are covered.
         """
         for kind in ("gymma", "boxpushing", "capturetarget", "pressureplate", "overcooked"):
+            # The fixture supplies [0.5, 0.5]. Only these two backends define
+            # the entries as copies of an already complete team score.
+            expected = 0.5 if kind in ("boxpushing", "capturetarget") else 1.0
             for legacy in (False, True):
                 for mode in ("continuing", "terminal", "truncated", "both"):
                     for limit in (2, 5):
@@ -45,12 +48,12 @@ class TestEnvironmentEndings(unittest.TestCase):
                                 reward, done, info = environment.step([0, 0])
                                 self.assertEqual(
                                     (reward, done, info),
-                                    (1.0, False, {"episode_limit": False}),
+                                    (expected, False, {"episode_limit": False}),
                                 )
                                 reward, done, info = environment.step([0, 0])
                                 terminal = mode in ("terminal", "both")
                                 truncated = mode in ("truncated", "both") or limit == 2
-                                self.assertEqual(reward, 1.0)
+                                self.assertEqual(reward, expected)
                                 self.assertEqual(done, terminal or truncated)
                                 self.assertEqual(
                                     info,
@@ -67,6 +70,23 @@ class TestEnvironmentEndings(unittest.TestCase):
                             finally:
                                 environment.close()
                             self.assertTrue(environment.original_env.closed)
+
+    def test_shared_score_wrappers_reject_missing_or_inconsistent_copies(self) -> None:
+        """Catch a backend contract change before losing an agent's reward.
+
+        Returns:
+            None. The two wrappers require one copy of the same score per agent.
+        """
+        for kind in ("boxpushing", "capturetarget"):
+            env = make_wrapped_ending(kind)
+            self.addCleanup(env.close)
+            for copies in ([], [1.0], [1.0, 0.0], [1.0, 1.0, 1.0]):
+                with self.subTest(kind=kind, copies=copies):
+                    obs, _ = env.reset()
+                    result = (obs, copies, False, False, {})
+                    with mock.patch.object(env.original_env, "step", return_value=result):
+                        with self.assertRaisesRegex(ValueError, "team score"):
+                            env.step([0, 0])
 
     def test_discrete_wrappers_accept_scalar_and_column_actions_without_coercion(self) -> None:
         """Exercise tensor and NumPy actions at the episode and parallel runner boundary.

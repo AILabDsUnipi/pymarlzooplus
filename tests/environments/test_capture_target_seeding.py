@@ -403,7 +403,9 @@ class TestCaptureTargetSeeding(unittest.TestCase):
                 self.assertEqual(draw.call_count, len(positions))
             wrapper.reset(seed=34)
             self.assertFalse(native.target_captured())
-            self.assertEqual(wrapper.step([0, 1]), (2.0, True, {"episode_limit": False}))
+            self.assertEqual(native.step([0, 1])[1], [1.0, 1.0])
+            wrapper.reset(seed=34)
+            self.assertEqual(wrapper.step([0, 1]), (1.0, True, {"episode_limit": False}))
 
     def test_debug_step_reports_capture_before_target_movement(self) -> None:
         """Check diagnostics with and without a target action on the first step.
@@ -435,15 +437,15 @@ class TestCaptureTargetSeeding(unittest.TestCase):
         """Exercise actual capture and a truncation on the same one-step budget boundary.
 
         Returns:
-            None: A cooperative capture yields reward two and a native ending; an
-            uncaptured state yields zero reward and a bootstrap-preserving truncation.
+            None. A cooperative capture gives the team one point and ends the
+            task. A timeout without capture pays zero and preserves bootstrapping.
         """
         environment = self.make_wrapper(agent_noise=0.0, target_noise=0.0, time_limit=1)
         backend = environment.original_env.unwrapped
         environment.reset(seed=7)
         backend.agent_positions = np.array([[2, 2], [2, 2]])
         backend.target_positions = np.array([[2, 3]])
-        self.assertEqual(environment.step([0, 0]), (2.0, True, {"episode_limit": False}))
+        self.assertEqual(environment.step([0, 0]), (1.0, True, {"episode_limit": False}))
         np.testing.assert_array_equal(backend.agent_positions, [[2, 3], [2, 3]])
 
         environment.reset(seed=7)

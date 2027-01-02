@@ -22,6 +22,8 @@ learner_log_interval: 10000
 t_max: 20050000
 
 # Capture Target
+# The wrapper awards one point for a joint capture and zero otherwise.
+# Start a fresh run if your previous run awarded two points per capture.
 # To exclude already captured layouts, add env_args.avoid_initial_capture=True
 # after "with". Keep the same setting when resuming training.
 # https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/capture_target.py

@@ -332,6 +332,43 @@ class TestBoxPushingSeeding(unittest.TestCase):
                     )
                     self.assertEqual(observations.shape, (2, 5))
 
+    def test_wrapper_counts_each_team_cost_and_delivery_once(self) -> None:
+        """Drive the fixed layout through deliveries, wall collisions and an idle timeout.
+
+        Returns:
+            None. Both native entries include the cost and every delivered box.
+            The wrapper reports that score once, including at the time limit.
+        """
+        native = self.make_environment(random_init=False, grid_dim=(6, 6))
+        for case, moves, final_score in (
+            ("idle", [[3, 3]], -0.1),
+            ("one collision", [[1, 3], [1, 3], [0, 3]], -5.1),
+            ("two collisions", [[1, 1], [1, 1], [0, 0]], -10.1),
+            ("one small", [[1, 3]] + [[0, 3]] * 3, 9.9),
+            ("two small", [[1, 2]] + [[0, 0]] * 3, 19.9),
+            ("large", [[0, 0], [0, 0], [1, 2]] + [[0, 0]] * 3, 99.9),
+        ):
+            with self.subTest(case=case):
+                wrapper = _BoxPushingWrapper(
+                    key="BoxPushing-6x6-2a-v0",
+                    random_init=False,
+                    time_limit=len(moves),
+                )
+                self.addCleanup(wrapper.close)
+                native.reset(seed=0)
+                wrapper.reset(seed=0)
+                for step, actions in enumerate(moves, start=1):
+                    final = step == len(moves)
+                    score = final_score if final else -0.1
+                    obs, copies, delivered, _, _ = native.step(actions)
+                    self.assertEqual(copies, [score, score])
+                    self.assertEqual(bool(delivered), final and final_score > 0)
+                    reward, done, info = wrapper.step(actions)
+                    self.assertEqual(reward, score)
+                    self.assertEqual(done, final)
+                    self.assertEqual(info, {"episode_limit": final and not delivered})
+                    np.testing.assert_array_equal(wrapper.get_obs(), obs)
+
     def test_wrapper_seed_controls_resets_and_real_rollouts(self) -> None:
         """Carry constructor and explicit reset seeds through the real PyMARL adapter.
 
