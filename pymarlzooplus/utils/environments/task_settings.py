@@ -624,6 +624,11 @@ def task_options(env: str, env_args: Dict[str, Any]) -> Dict[str, Any]:
         # A blocked action used to move an agent backward and charge extra
         # penalties. Replay from those runs contains different transitions.
         settings["collision_rule"] = "one_penalty_per_agent"
+        # Older sequential runs could push a delivered box off the board,
+        # losing both the score and terminal flag. Simultaneous moves already
+        # limited each box to one push per step.
+        if not settings.get("simultaneous_moves", False):
+            settings["delivery_rule"] = "stop_at_goal"
         for field in ("observe_initial_cell", "simultaneous_moves"):
             if settings.get(field) is False:
                 del settings[field]

@@ -264,13 +264,13 @@ class TestCheckpointRegressions(unittest.TestCase):
                         read.assert_not_called()
 
     def test_shared_team_score_models_reject_doubled_training_rewards(self) -> None:
-        """Check model restores across changes in shared scores and blocked moves.
+        """Check model restores across changes in shared scores, collisions and deliveries.
 
         Returns:
             None. Current checkpoints resume normally. Tasks that previously
-            multiplied a shared score or charged extra collision penalties
-            reject unmarked models before tensor loading. Space Invaders
-            retains its individual reward sum.
+            multiplied a shared score, charged extra collision penalties or
+            missed deliveries reject unmarked models before tensor loading.
+            Space Invaders retains its individual reward sum.
         """
         for env, key in (
             ("capturetarget", "CaptureTarget-6x6-1t-2a-v0"),
@@ -293,6 +293,7 @@ class TestCheckpointRegressions(unittest.TestCase):
                 markers = {"reward_scalarisation": "team_score"}
                 if env == "boxpushing":
                     markers["collision_rule"] = "one_penalty_per_agent"
+                    markers["delivery_rule"] = "stop_at_goal"
                 for field, value in markers.items():
                     self.assertEqual(metadata["env_args"].pop(field), value)
                     path.write_text(json.dumps(metadata))

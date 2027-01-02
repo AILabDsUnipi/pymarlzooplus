@@ -451,6 +451,59 @@ class TestBoxPushingSeeding(unittest.TestCase):
                 self.assertEqual(env.step([0, 0])[1:3], ([9.9, 9.9], 1))
                 self.assertEqual(env.boxes[0].ycoord, 5.5)
 
+    def test_sequential_delivery_survives_the_second_forward_action(self) -> None:
+        """Deliver onto the last row while the second agent follows the box.
+
+        Returns:
+            None. Both agents finish moving, one box scores once and the
+            delivery is terminal even when it coincides with the step limit.
+        """
+        path = [(3, 0), (3, 0), (3, 1), (3, 0), (3, 2), (0, 3)]
+        for limit in (7, 60):
+            env = _BoxPushingWrapper(key="BoxPushing-6x6-2a-v0", time_limit=limit)
+            self.addCleanup(env.close)
+            native = env.original_env.unwrapped
+            for seed, order in ((695, 1), (8182, -1)):
+                with self.subTest(limit=limit, seed=seed):
+                    env.reset(seed=seed)
+                    for pair in path:
+                        expected = (-0.1, False, {"episode_limit": False})
+                        self.assertEqual(env.step(pair[::order]), expected)
+                    self.assertEqual(native.boxes[0].ycoord, 4.5)
+                    prior = native.single_small_box
+                    self.assertEqual(env.step([0, 0]), (9.9, True, {"episode_limit": False}))
+                    self.assertEqual(native.single_small_box, prior + 1)
+                    self.assertEqual(native.boxes[0].ycoord, 5.5)
+                    self.assertEqual(agent_layout(native)[::order], ((0.5, 4.5, 0), (0.5, 5.5, 0)))
+                    # The trailing agent sees its teammate on the delivered box.
+                    expected_obs = [[1, 0, 0, 0, 1], [0, 0, 0, 1, 0]]
+                    np.testing.assert_array_equal(env.get_obs()[::order], expected_obs)
+                    np.testing.assert_array_equal(env.get_state(), np.concatenate(env.get_obs()))
+
+    def test_sequential_pushes_stop_only_at_the_goal(self) -> None:
+        """Cover both small boxes on 4x4 and a legal two-cell push on 8x8.
+
+        Returns:
+            None. Starting on a small box cannot send it outside the board.
+            When two rows remain, sequential pushes can still deliver it.
+        """
+        small = self.make_environment(grid_dim=(4, 4))
+        for seed, index in ((3389, 0), (112, 1)):
+            with self.subTest(seed=seed):
+                small.reset(seed=seed)
+                self.assertEqual(small.step([0, 0])[1:3], ([9.9, 9.9], 1))
+                self.assertEqual(small.boxes[index].ycoord, 3.5)
+                self.assertEqual(small.boxes[1 - index].ycoord, 2.5)
+
+        large = self.make_environment(grid_dim=(8, 8))
+        large.reset(seed=695)
+        path = [(3, 0)] * 3 + [(3, 1), (3, 0), (3, 2), (0, 3), (0, 3)]
+        for pair in path:
+            self.assertEqual(large.step(pair)[1:3], ([-0.1, -0.1], 0))
+        self.assertEqual(large.boxes[0].ycoord, 5.5)
+        self.assertEqual(large.step([0, 0])[1:3], ([9.9, 9.9], 1))
+        self.assertEqual(large.boxes[0].ycoord, 7.5)
+
     def test_seed_one_agents_can_move_in_registered_task(self) -> None:
         """Exercise the formerly trapped second agent through real wrapper actions.
 

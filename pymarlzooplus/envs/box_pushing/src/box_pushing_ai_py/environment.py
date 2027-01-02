@@ -322,10 +322,12 @@ class BoxPushing(gym.Env):
     ) -> Tuple[ndarray, List[float], int, List[bool], Dict[str, Any]]:
         """Resolve both actions, score deliveries and observe the resulting board.
 
-        By default agent zero moves first. With simultaneous_moves enabled,
-        both moves use the box positions at the start of this step. Each small
-        box advances at most once. In both modes agents may share cells and a
-        large box requires a joint push from its two designated rear cells.
+        By default agent zero moves first. A small box can advance twice
+        but stops at the goal row, where it scores once after both actions.
+        With simultaneous_moves enabled, both moves use the starting box
+        positions and each small box advances at most once. In both modes
+        agents may share cells and a large box requires a joint push from
+        its two designated rear cells.
 
         Args:
             actions: Two discrete action indices in agent order.

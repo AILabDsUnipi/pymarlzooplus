@@ -511,11 +511,11 @@ class TestReplayCheckpoint(unittest.TestCase):
                     self.assertEqual(target.episodes_in_buffer, 0)
 
     def test_shared_team_score_replay_rejects_doubled_rewards(self) -> None:
-        """Keep multiplied scores and repeated collision penalties out of replay.
+        """Keep multiplied scores, repeated penalties and missed deliveries out of replay.
 
         Returns:
-            None. Current replay restores the episode. Removing a score or
-            collision marker recreates an old schema and fails before insertion.
+            None. Current replay restores the episode. Removing a reward or
+            movement marker recreates an old schema and fails before insertion.
             Space Invaders still accepts its original schema.
         """
         replay = self._uniform_buffer()
@@ -546,6 +546,7 @@ class TestReplayCheckpoint(unittest.TestCase):
                 markers = {"reward_scalarisation": "team_score"}
                 if env == "boxpushing":
                     markers["collision_rule"] = "one_penalty_per_agent"
+                    markers["delivery_rule"] = "stop_at_goal"
                 for field, value in markers.items():
                     self.assertEqual(settings.pop(field), value)
                     contents["metadata"] = np.asarray(json.dumps(metadata))

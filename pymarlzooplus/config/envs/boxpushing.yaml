@@ -29,7 +29,9 @@ t_max: 20050000
 # Keep the movement and reset rules the same when resuming training.
 # The wrapper counts the team score once. Each step costs 0.1, each collision
 # costs 5, and a delivery earns 10 per small box or 100 for the large box.
-# Blocked agents stay put and pay one penalty each. Start a fresh run for this rule.
+# Blocked agents stay put and pay one penalty each. Delivered boxes stay on the
+# goal row while both agents finish moving. Start a fresh sequential run if your
+# previous version allowed a second push past the goal.
 # https://github.com/yuchen-x/MacDeepMARL/blob/master/src/rlmamr/my_env/box_pushing.py
 # python -m pymarlzooplus.main --config=qmix --env-config=boxpushing with \
 #     env_args.key=BoxPushing-6x6-2a-v0

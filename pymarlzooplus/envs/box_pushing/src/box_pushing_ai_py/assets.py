@@ -80,7 +80,8 @@ class Agent(object):
 
         Args:
             action: Move forward, turn left, turn right or stay (indices 0 through 3).
-            boxes: Live boxes. A northward move can advance a small box one cell.
+            boxes: Live boxes. A northward move can advance a small box
+                one cell up to the goal row.
             pending_pushes: When supplied, record a pushed box here for the
                 environment to move once after both agents act. Otherwise
                 move the box immediately, as in the original sequential rule.
@@ -108,6 +109,11 @@ class Agent(object):
                 if box.occupies(x, y):
                     if self.ori != 0 or box.idx == 2:
                         return -5.0
+                    # The first agent may have just delivered this box. Let
+                    # the second agent finish moving without pushing it off
+                    # the board before the environment scores both actions.
+                    if box.ycoord == self.ylen - 0.5:
+                        break
                     if pending_pushes is None:
                         box.ycoord += dy
                     else:
